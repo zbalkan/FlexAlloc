@@ -80,24 +80,26 @@ static inline void deallocate(memory_block block, size_t alignment) {
     if (block.ptr) flex_release(block.ptr);
 }
 
-/// Attempt to expand the memory block in-place to the new size.
-/// Returns 1 if successful, otherwise 0.
-static inline int try_expand(memory_block* block, size_t new_size) {
-    if (block->ptr != NULL) {
-        // Calculate the current allocation size with alignment
-        size_t alignment = getSystemPageSize();
-        void* alignedPtr = (void*)((uintptr_t)block->ptr & ~(alignment - 1));
+/// Grow within the original reservation. Never move or shrink the block.
+static inline int try_expand(memory_block *block, size_t new_size) {
+    if (!block || !block->ptr || !block->size) return 0;
+    if (new_size <= block->size) return 1;
 
-        MEMORY_BASIC_INFORMATION mbi;
-        if (VirtualQuery(block->ptr, &mbi, sizeof(mbi)) == sizeof(mbi)) {
-            size_t availableSize = mbi.RegionSize - ((uintptr_t)block->ptr - (uintptr_t)mbi.BaseAddress);
-            if (availableSize >= new_size) {
-                block->size = new_size;
-                return 1;
-            }
-        }
-    }
-    return 0;
+    size_t capacity = flex_round_up(new_size, getSystemPageSize());
+    if (!capacity) return 0;
+
+    /* A neighboring reservation can start exactly at the end of this one.
+       Check ownership before attempting to commit even a single page. */
+    unsigned char *tail = (unsigned char *)block->ptr + block->size;
+    MEMORY_BASIC_INFORMATION info;
+    if (!VirtualQuery(tail, &info, sizeof(info)) ||
+        info.State != MEM_RESERVE || info.AllocationBase != block->ptr ||
+        info.BaseAddress != tail || capacity - block->size > info.RegionSize)
+        return 0;
+    if (!VirtualAlloc(tail, capacity - block->size, MEM_COMMIT, PAGE_READWRITE))
+        return 0;
+    block->size = capacity;
+    return 1;
 }
 
-#endif // FLEX_ALLOC_H
+#endif /* FLEX_ALLOC_H */

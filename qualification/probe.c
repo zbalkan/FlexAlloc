@@ -80,6 +80,7 @@ int main(int argc, char **argv) {
         CHECK(try_expand(&b, 1) && b.size == old);
     } else if (CASE("beyond")) {
         CHECK(!try_expand(&b, granule + 1) && b.size == old);
+        CHECK(!try_expand(&b, SIZE_MAX) && b.size == old);
         MEMORY_BASIC_INFORMATION after;
         QUERY(p, after);
         CHECK(after.RegionSize == info.RegionSize && after.AllocationBase == p);
