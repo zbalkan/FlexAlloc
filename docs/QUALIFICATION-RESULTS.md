@@ -2,7 +2,7 @@
 
 ## Q02 baseline
 
-Commit 05832f5, Windows Server 2022, Visual Studio 2022.
+Commit 05832f5 (on master as 96eee8c, with identical sources), Windows Server 2022, Visual Studio 2022.
 [Control suite](https://github.com/zbalkan/FlexAlloc/actions/runs/49296094058)
 passed. The [qualification run](https://github.com/zbalkan/FlexAlloc/actions/runs/49296094669)
 retains build logs and individual outputs as artifacts. The following classification
@@ -32,7 +32,7 @@ The baseline prediction column remains historical as fixes land.
 ## Q03 controlled failures
 
 [Run 49297522289](https://github.com/zbalkan/FlexAlloc/actions/runs/49297522289)
-at f71558e gave the same results in all four jobs. The test build, failed
+at f71558e (on master as df24d7e) gave the same results in all four jobs. The test build, failed
 resize ownership and successful move controls passed. Initial allocation
 failure followed by add and the synthetic doubling case faulted. The
 multiplication case reached the allocator and the demo ignored committed
@@ -59,8 +59,9 @@ modern API on Server 2022. Native 1607/LTSC 2016 remains unqualified.
 
 ## Consolidation on master
 
-Q00-Q12 were merged into master together with the second baseline harness
-(`run_probes.py`). The suite was then consolidated into `run_probes.py`;
+Q00-Q12 were rebased onto master, after the second baseline harness
+(`run_probes.py`); the rebase rewrote their hashes without changing their
+sources. The suite was then consolidated into `run_probes.py`;
 `run.py`, `probe.c` and `link_*.c` were retired, and `faults.c` and
 `compat.c` moved to `qualification/probes/`. The Q02 and Q03 runs above used
 the retired harness. Its cases continue under these IDs:
