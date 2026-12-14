@@ -94,6 +94,8 @@ if build("solution", ["msbuild", SRC / "FlexAlloc.sln", "/t:Rebuild",
     demo = demos[0]
     for name, commands, values in [
         ("valid", "  add -7  \nadd +4\n", [-7, 4]),
+        ("limits", "add -2147483648\nadd +2147483647\n", [-2147483648, 2147483647]),
+        ("binary", "add 1\x00extra\n", []),
         ("missing", "add\n", []),
         ("malformed", "add xyz\n", []),
         ("range", "add 2147483648\n", []),
@@ -106,7 +108,7 @@ if build("solution", ["msbuild", SRC / "FlexAlloc.sln", "/t:Rebuild",
         def correct(output):
             arrays = re.findall(r"Array size: (\d+), capacity: \d+\n([^\n]*)\n", output)
             return arrays == [(str(len(values)), "".join(f"{n} " for n in values))]
-        run(name, [demo], "PASS" if name == "valid" else "FAIL",
+        run(name, [demo], "PASS" if name in ("valid", "limits") else "FAIL",
             (commands + "print\nexit\n").encode(), correct)
     run("eof", [demo], "TIMEOUT", b"")
 

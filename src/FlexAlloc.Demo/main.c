@@ -1,3 +1,6 @@
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -6,7 +9,6 @@
 // Constants for initial settings
 #define INITIAL_CAPACITY 4
 #define ALIGNMENT 16
-#define COMMAND_SIZE 10
 #define INPUT_BUFFER_SIZE 50
 
 // Dynamic array structure
@@ -72,75 +74,56 @@ static void printArray(const DynamicArray* array) {
     printf("\n");
 }
 
-// Safe string comparison function
-static int safe_strcmp(const char* s1, const char* s2) {
-    if (s1 == NULL || s2 == NULL) {
-        return -1;
-    }
-    return strcmp(s1, s2);
+static const char* skipSpace(const char* text) {
+    while (isspace((unsigned char)*text)) ++text;
+    return text;
 }
 
-// Process user command
-static void processCommand(DynamicArray* array, const char* command, int value) {
-    if (safe_strcmp(command, "add") == 0) {
-        if (!addElement(array, value)) {
-            printf("Failed to add element %d\n", value);
-        }
-    }
-    else if (safe_strcmp(command, "print") == 0) {
-        printArray(array);
-    }
-    else if (safe_strcmp(command, "exit") == 0) {
-        // Do nothing, the main loop will handle exiting
-    }
-    else {
-        printf("Unknown command. Please try again.\n");
-    }
-}
-
-int main() {
+int main(void) {
     DynamicArray array;
     if (!initArray(&array, INITIAL_CAPACITY, ALIGNMENT)) {
         fputs("Failed to allocate initial memory.\n", stderr);
         return EXIT_FAILURE;
     }
 
-    char input[INPUT_BUFFER_SIZE];
-    char command[COMMAND_SIZE];
-    int value;
-
-    while (1) {
+    int status = EXIT_SUCCESS;
+    for (;;) {
         printf("Enter 'add <value>' to add an element, 'print' to display the array, or 'exit' to quit: ");
-        if (fgets(input, sizeof(input), stdin) == NULL) {
+        char input[INPUT_BUFFER_SIZE];
+        size_t used = 0;
+        int invalid = 0;
+        int ch;
+        /* Always consume a whole line, including an oversized or binary one. */
+        while ((ch = getchar()) != EOF && ch != '\n') {
+            if (!ch || used == sizeof(input) - 1) invalid = 1;
+            else input[used++] = (char)ch;
+        }
+        if (ferror(stdin)) {
+            status = EXIT_FAILURE;
+            break;
+        }
+        if (ch == EOF && !used && !invalid) break;
+        input[used] = '\0';
+        const char* cmd = skipSpace(input);
+        if (!invalid && !strncmp(cmd, "exit", 4) && !*skipSpace(cmd + 4)) break;
+        if (!invalid && !strncmp(cmd, "print", 5) && !*skipSpace(cmd + 5)) {
+            printArray(&array);
             continue;
         }
-
-        // Remove the newline character at the end if it exists
-        size_t len = strlen(input);
-        if (len > 0 && input[len - 1] == '\n') {
-            input[len - 1] = '\0';
-        }
-
-        if (sscanf(input, "%9s %d", command, &value) == 2) {
-            if (safe_strcmp(command, "add") == 0) {
-                processCommand(&array, command, value);
-            }
-            else {
-                printf("Invalid command format. Please use 'add <value>'.\n");
+        if (!invalid && !strncmp(cmd, "add", 3) && isspace((unsigned char)cmd[3])) {
+            const char* arg = skipSpace(cmd + 3);
+            char* end;
+            errno = 0;
+            long value = strtol(arg, &end, 10);
+            if (arg != end && errno != ERANGE && value >= INT_MIN && value <= INT_MAX &&
+                !*skipSpace(end)) {
+                if (!addElement(&array, (int)value))
+                    fputs("Failed to add element.\n", stderr);
+                continue;
             }
         }
-        else if (sscanf(input, "%9s", command) == 1) {
-            if (safe_strcmp(command, "exit") == 0) {
-                break;
-            }
-            processCommand(&array, command, 0);
-        }
-        else {
-            printf("Unknown command. Please try again.\n");
-        }
+        puts("Invalid command.");
     }
-
     freeArray(&array);
-
-    return 0;
+    return status;
 }
