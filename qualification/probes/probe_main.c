@@ -136,6 +136,8 @@ static int caseAllocBasic(void) {
     ok &= check(block.size >= 1024, "size below the request");
     ok &= check(((uintptr_t)block.ptr & 15u) == 0, "pointer not 16-byte aligned");
     ok &= check(committedFrom(block.ptr) >= block.size, "reported bytes not committed");
+    MEMORY_BASIC_INFORMATION info;
+    ok &= check(query(block.ptr, &info) && info.Protect == PAGE_READWRITE, "pages not PAGE_READWRITE");
     ok &= check(allZero(block.ptr, block.size), "initial bytes not zero");
     fillPattern(block.ptr, block.size);
     ok &= check(hasPattern(block.ptr, block.size), "written bytes not read back");
@@ -344,7 +346,8 @@ static int caseExpandNonShrinking(void) {
     return ok ? PROBE_PASS : PROBE_FAIL;
 }
 
-// A05/A06: growth past the owned reservation fails and leaves the block untouched.
+// A05/A06: growth past the owned reservation, or to an unrepresentable size, fails and
+// leaves the block untouched.
 static int caseExpandBeyondReservation(void) {
     memory_block block = allocate(1024, 16);
     void* base = block.ptr != NULL ? allocationBase(block.ptr) : NULL;
@@ -359,6 +362,8 @@ static int caseExpandBeyondReservation(void) {
     int ok = 1;
     ok &= check(result == 0, "growth beyond the reservation succeeded");
     ok &= check(block.ptr == before.ptr && block.size == before.size, "block changed");
+    ok &= check(try_expand(&block, SIZE_MAX) == 0, "growth to SIZE_MAX succeeded");
+    ok &= check(block.ptr == before.ptr && block.size == before.size, "block changed after SIZE_MAX");
     ok &= check(hasPattern(block.ptr, 1024), "contents changed");
     deallocate(block, 16);
     return ok ? PROBE_PASS : PROBE_FAIL;
@@ -390,17 +395,6 @@ static int caseExpandPageToPage(void) {
     return ok ? PROBE_PASS : PROBE_FAIL;
 }
 
-// A02 under an injected failure: when VirtualAlloc fails, allocate returns {NULL, 0}.
-// Meaningful only in the fault-injection build run with FLEXALLOC_FAIL_VIRTUALALLOC_AT=1.
-static int caseAllocFailure(void) {
-#ifndef FLEXALLOC_FAULT_SHIM_H
-    printf("DETAIL built without probes/fault_shim.h\n");
-    return PROBE_INFRA;
-#else
-    return expectEmpty(allocate(1024, 16), "allocate(1024, 16) with the first VirtualAlloc failing");
-#endif
-}
-
 typedef int (*ProbeCase)(void);
 
 static const struct {
@@ -426,7 +420,6 @@ static const struct {
     { "expand_non_shrinking", caseExpandNonShrinking },
     { "expand_beyond_reservation", caseExpandBeyondReservation },
     { "expand_page_to_page", caseExpandPageToPage },
-    { "alloc_failure", caseAllocFailure },
 };
 
 int main(int argc, char** argv) {

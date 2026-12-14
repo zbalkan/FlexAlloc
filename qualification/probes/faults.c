@@ -1,5 +1,6 @@
 /* Compile the demo in this test translation unit only. Intercept allocation
-   requests at the Windows API boundary without changing production code. */
+   requests at the Windows API boundary without changing production code.
+   Exit codes follow probe_main.c: 0 pass, 10 fail, 12 unknown case. */
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -23,20 +24,25 @@ static FARPROC WINAPI lookup(HMODULE module, LPCSTR name) {
 #define GetProcAddress lookup
 #define VirtualAlloc controlled_alloc
 #define main demo_main
-#include "../src/FlexAlloc.Demo/main.c"
+#include "../../src/FlexAlloc.Demo/main.c"
 #undef main
 #undef VirtualAlloc
 #undef GetProcAddress
 
-#define CHECK(expr) do { if (!(expr)) { puts(#expr); return 1; } } while (0)
+#define CHECK(expr) do { if (!(expr)) { printf("DETAIL failed: %s\n", #expr); return 10; } } while (0)
 
 int main(int argc, char **argv) {
-    if (argc != 2) return 3;
+    if (argc != 2) return 12;
     SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
+    setvbuf(stdout, NULL, _IONBF, 0);
     DynamicArray a;
     MEMORY_BASIC_INFORMATION info;
     size_t page = getSystemPageSize();
-    if (!strcmp(argv[1], "no-export")) {
+    if (!strcmp(argv[1], "alloc-failure")) {
+        reject_all = 1;
+        memory_block b = allocate(1024, 16);
+        CHECK(!b.ptr && !b.size && requests == 1);
+    } else if (!strcmp(argv[1], "no-export")) {
         no_export = 1;
         memory_block b = allocate(16, 1u << 20);
         CHECK(!b.ptr && !b.size);
@@ -104,6 +110,6 @@ int main(int argc, char **argv) {
         initArray(&a, 4, 16);
         CHECK(a.data && a.capacity == page / sizeof(int));
         freeArray(&a);
-    } else return 3;
+    } else return 12;
     return 0;
 }
