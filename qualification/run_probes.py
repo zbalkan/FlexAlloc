@@ -262,6 +262,25 @@ class Toolchain:
         ]
         return self._record(name, argv, exe, cwd=out_dir)
 
+    def msbuild(self, name: str, project: Path) -> BuildResult:
+        """Build an unchanged project file with its own settings, into this run's output."""
+        if shutil.which("msbuild") is None:
+            raise InfraError("MSBuild.exe is not on PATH; run from a Visual Studio developer shell")
+        out_dir = self.work_dir / "build" / name
+        out_dir.mkdir(parents=True, exist_ok=True)
+        argv = [
+            "msbuild",
+            str(project),
+            "/nologo",
+            "/t:Rebuild",
+            "/v:normal",
+            f"/p:Configuration={self.configuration}",
+            f"/p:Platform={'Win32' if self.target == 'x86' else 'x64'}",
+            f"/p:OutDir={out_dir}{os.sep}",
+            f"/p:IntDir={out_dir / 'obj'}{os.sep}",
+        ]
+        return self._record(name, argv, out_dir / f"{project.stem}.exe", cwd=REPO_ROOT)
+
     def _record(self, name: str, argv: list[str], exe: Path, *, cwd: Path) -> BuildResult:
         completed = subprocess.run(argv, capture_output=True, text=True, errors="replace", cwd=cwd)
         log = f"$ {subprocess.list2cmdline(argv)}\n{completed.stdout}{completed.stderr}"
@@ -405,6 +424,80 @@ def multi_tu_case(context: Context, expectation: Expectation) -> Observation:
     if result.returncode != 0:
         return Observation(FAIL, detail=f"linked, but the allocation check {describe_exit(result)}")
     return Observation(PASS, detail="linked and ran")
+
+
+DEMO_PROJECT = DEMO_DIR / "FlexAlloc.Demo.vcxproj"
+ARRAY_SIZE_PATTERN = re.compile(r"Array size: (\d+), capacity: \d+")
+# The demo's fgets reads at most 49 bytes, so this line arrives as two commands.
+LONG_LINE = b"add 1" + b" " * 44 + b"add 2\n"
+
+DemoCheck = Callable[[str, int], str]
+
+
+def last_array_size(output: str) -> int | None:
+    sizes = ARRAY_SIZE_PATTERN.findall(output)
+    return int(sizes[-1]) if sizes else None
+
+
+def expect_array(size: int, elements: str | None = None) -> DemoCheck:
+    """D01: after the input, the printed array has this size (and these elements)."""
+
+    def check(output: str, returncode: int) -> str:
+        if returncode != 0:
+            return f"exit {returncode}"
+        printed = last_array_size(output)
+        if printed != size:
+            return f"array size {printed} after the input; expected {size}"
+        if elements is not None and not re.search(rf"^{re.escape(elements)} *\r?$", output, re.MULTILINE):
+            return f"elements {elements!r} not printed"
+        return ""
+
+    return check
+
+
+def expect_clean_exit(output: str, returncode: int) -> str:
+    return "" if returncode == 0 else f"exit {returncode}"
+
+
+@dataclass(frozen=True)
+class DemoCase:
+    stdin: bytes
+    check: DemoCheck
+    timeout: float | None = None
+
+
+DEMO_CASES = {
+    "demo_valid": DemoCase(b"add 1\n  add -2  \nprint\nexit\n", expect_array(2, "1 -2")),
+    "demo_add_missing": DemoCase(b"add\nprint\nexit\n", expect_array(0)),
+    "demo_add_malformed": DemoCase(b"add abc\nprint\nexit\n", expect_array(0)),
+    "demo_add_trailing": DemoCase(b"add 5 junk\nprint\nexit\n", expect_array(0)),
+    "demo_add_out_of_range": DemoCase(b"add 2147483648\nprint\nexit\n", expect_array(0)),
+    "demo_long_line": DemoCase(LONG_LINE + b"print\nexit\n", expect_array(0)),
+    "demo_eof": DemoCase(b"add 1\n", expect_clean_exit, timeout=5.0),
+}
+
+
+def build_demo(context: Context) -> BuildResult:
+    """The unchanged demo, built from its own project file and settings."""
+    return context.build_once("demo", lambda: context.toolchain.msbuild("demo", DEMO_PROJECT))
+
+
+def run_demo(context: Context, expectation: Expectation, build: BuildResult, demo_case: DemoCase) -> Observation:
+    if not build.ok:
+        raise InfraError(f"demo build failed; see {build.log_path.name}")
+    result = run_process([str(build.exe)], stdin=demo_case.stdin, timeout=demo_case.timeout or context.timeout)
+    context.write_case_log(expectation.case_id, process_log(result, stdin=demo_case.stdin))
+    if result.timed_out:
+        return Observation(TIMEOUT, detail=describe_exit(result))
+    if is_abnormal_exit(result.returncode):
+        return Observation(FAULT, detail=describe_exit(result))
+    reason = demo_case.check(result.text, result.returncode)
+    return Observation(FAIL, detail=reason) if reason else Observation(PASS)
+
+
+@register(*DEMO_CASES)
+def demo_case_runner(context: Context, expectation: Expectation) -> Observation:
+    return run_demo(context, expectation, build_demo(context), DEMO_CASES[expectation.case_id])
 
 
 def judge(expectation: Expectation, observation: Observation) -> Result:

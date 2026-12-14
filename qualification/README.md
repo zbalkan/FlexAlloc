@@ -11,6 +11,8 @@ This directory holds the evidence-first qualification suite described in [the ro
 | `probes/probe_main.c` | Allocator probes; includes the demo's `FlexAlloc.h` first and unchanged, and runs one case per invocation |
 | `probes/tu_*.c`, `probes/tu_*.cpp` | Translation-unit pairs for the A08 link probes: two C files, two C++ files, and one of each |
 
+The demo cases build `src/FlexAlloc.Demo/FlexAlloc.Demo.vcxproj` unchanged with MSBuild, feed each one a scripted input on stdin, and judge it by the last `Array size` line it prints. A command the D01 grammar rejects must leave the array empty. The EOF case gets a five-second timeout; the harness keeps only the first MiB of output, because the baseline demo prints its prompt without end after EOF.
+
 The allocator probes use `VirtualQuery` as their oracle rather than the allocator's own bookkeeping: release is checked by the reservation's state after `deallocate`, capacity by the committed region, and growth limits by the reservation's extent. The large-alignment release probes hold up to 64 blocks so that successive reservations land at new addresses; at baseline a pointer that is not its reservation's base appears within a few attempts, and every held reservation must be free after `deallocate`.
 
 ## Outcome classes
