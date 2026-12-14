@@ -652,32 +652,40 @@ def analyze_probe(context: Context, name: str) -> BuildResult:
     return build
 
 
-@register("analyze_overrun_detected")
-def analyze_overrun_detected(context: Context, expectation: Expectation) -> Observation:
-    """Q13/B02: a write one byte past block.size raises C6386, so the SAL annotation is effective."""
-    found = analysis_warnings(analyze_probe(context, "overrun").log, "overrun.c")
-    if "C6386" in found:
-        return Observation(PASS, detail=f"overrun.c: {', '.join(found)}")
-    return Observation(FAIL, detail=f"no C6386 in overrun.c; analysis warnings there: {', '.join(found) or 'none'}")
+# Each /analyze probe and what its warnings must show: "present" asserts C6386,
+# "absent" asserts no C6385 or C6386, and "observe" records warned or silent.
+ANALYSIS_CASES = {
+    "analyze_sal_control": ("sal_control", "present"),
+    "analyze_overrun_parameter": ("overrun_parameter", "present"),
+    "analyze_overrun_ordered": ("overrun_ordered", "observe"),
+    "analyze_overrun_local": ("overrun_local", "observe"),
+    "analyze_growth_clean": ("growth", "absent"),
+    "analyze_growth_unchecked": ("growth_unchecked", "observe"),
+}
+BUFFER_WARNINGS = ("C6385", "C6386")
 
 
-@register("analyze_growth_clean")
-def analyze_growth_clean(context: Context, expectation: Expectation) -> Observation:
-    """Q13/B02: writes within block.size, before and after try_expand, raise no buffer warning."""
-    found = [code for code in analysis_warnings(analyze_probe(context, "growth").log, "growth.c") if code in ("C6385", "C6386")]
-    if found:
-        return Observation(FAIL, detail=f"buffer warnings in growth.c: {', '.join(found)}")
-    return Observation(PASS)
+@register(*ANALYSIS_CASES)
+def analysis_case(context: Context, expectation: Expectation) -> Observation:
+    """Q13/B02: what the analyser reports for one probe in analysis/."""
+    name, mode = ANALYSIS_CASES[expectation.case_id]
+    found = analysis_warnings(analyze_probe(context, name).log, f"{name}.c")
+    buffer = [code for code in found if code in BUFFER_WARNINGS]
+    detail = f"{name}.c: {', '.join(found) or 'no analysis warnings'}"
+    if mode == "observe":
+        return Observation(PASS, "warned" if buffer else "silent", detail)
+    if mode == "present":
+        return Observation(PASS if "C6386" in found else FAIL, detail=detail)
+    return Observation(FAIL if buffer else PASS, detail=detail)
 
 
 @register("analyze_header_warnings")
 def analyze_header_warnings(context: Context, expectation: Expectation) -> Observation:
-    """Q13/B02: analysis warnings that the header itself raises in either probe."""
-    found = sorted(
-        set(analysis_warnings(analyze_probe(context, "overrun").log, "FlexAlloc.h"))
-        | set(analysis_warnings(analyze_probe(context, "growth").log, "FlexAlloc.h"))
-    )
-    return Observation(PASS, "warnings" if found else "clean", detail=", ".join(found))
+    """Q13/B02: analysis warnings that the header itself raises in any probe that includes it."""
+    found: set[str] = set()
+    for name, _mode in ANALYSIS_CASES.values():
+        found |= set(analysis_warnings(analyze_probe(context, name).log, "FlexAlloc.h"))
+    return Observation(PASS, "warnings" if found else "clean", detail=", ".join(sorted(found)))
 
 
 MSBUILD_NAMESPACE = {"msb": "http://schemas.microsoft.com/developer/msbuild/2003"}
