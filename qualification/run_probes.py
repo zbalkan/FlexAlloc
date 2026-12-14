@@ -31,6 +31,7 @@ from typing import Callable
 REPO_ROOT = Path(__file__).resolve().parent.parent
 QUALIFICATION_DIR = REPO_ROOT / "qualification"
 EXPECTATIONS_PATH = QUALIFICATION_DIR / "expectations.csv"
+PROBES_DIR = QUALIFICATION_DIR / "probes"
 DEMO_DIR = REPO_ROOT / "src" / "FlexAlloc.Demo"
 
 PASS = "PASS"
@@ -313,6 +314,65 @@ def process_log(result: ProcessResult, stdin: bytes = b"", env_overrides: dict[s
     lines.append(f"result: {describe_exit(result)}; captured {len(result.output)} of {result.output_bytes} bytes")
     lines.append(result.text)
     return "\n".join(lines)
+
+
+# Exit codes of probes/probe_main.c; anything else is a FAULT.
+PROBE_EXIT_OUTCOMES = {0: PASS, 10: FAIL, 11: INCONCLUSIVE, 12: INFRA}
+
+PROBE_CASES = (
+    "alloc_basic",
+    "release_default",
+    "release_align_1mib",
+    "release_align_2mib",
+    "dealloc_mismatch_pow2",
+    "dealloc_nonpow2",
+    "alignment_zero",
+    "alignment_nonpow2",
+    "zero_size_small_alignment",
+    "zero_size_large_alignment",
+    "overflow_large_alignment",
+    "huge_size_small_alignment",
+    "committed_capacity",
+    "expand_within_page",
+    "expand_null",
+    "expand_empty",
+    "expand_non_shrinking",
+    "expand_beyond_reservation",
+    "expand_page_to_page",
+)
+
+
+def build_probe(context: Context) -> BuildResult:
+    """The probe executable, compiled against the demo's unchanged header."""
+    return context.build_once(
+        "probe",
+        lambda: context.toolchain.compile("probe", [PROBES_DIR / "probe_main.c"], include_dirs=(DEMO_DIR,)),
+    )
+
+
+def run_probe_executable(context: Context, expectation: Expectation, build: BuildResult) -> Observation:
+    if not build.ok:
+        raise InfraError(f"probe build failed; see {build.log_path.name}")
+    result = run_process([str(build.exe), expectation.case_id], timeout=context.timeout)
+    context.write_case_log(expectation.case_id, process_log(result))
+    lines = result.text.splitlines()
+    details = [line[len("DETAIL "):] for line in lines if line.startswith("DETAIL ")]
+    observed = next((line[len("OBSERVED "):].strip() for line in lines if line.startswith("OBSERVED ")), None)
+    if result.timed_out:
+        outcome = TIMEOUT
+    else:
+        outcome = PROBE_EXIT_OUTCOMES.get(result.returncode, FAULT)
+    if outcome == PASS and expectation.kind == "characterise" and observed is None:
+        outcome = INFRA
+        details.append("characterisation printed no OBSERVED line")
+    if outcome in (FAULT, TIMEOUT):
+        details.insert(0, describe_exit(result))
+    return Observation(outcome, observed, "; ".join(details))
+
+
+@register(*PROBE_CASES)
+def probe_case(context: Context, expectation: Expectation) -> Observation:
+    return run_probe_executable(context, expectation, build_probe(context))
 
 
 def judge(expectation: Expectation, observation: Observation) -> Result:
