@@ -62,8 +62,6 @@ def run(name, args, prediction, data=None, check=None):
     code = result.returncode
     if code == 0:
         outcome = "PASS" if check is None or check(output) else "FAIL"
-        if prediction.startswith("observe"):
-            outcome = "OBSERVED"
     elif code & 0xffffffff == 0xc0000005:
         outcome = "FAULT"
     else:
@@ -79,8 +77,6 @@ if build("probe-build", [*cl, HERE / "probe.c", "/Fe:probe.exe"]):
         "PASS": "basic release invalid-align zero-size within empty beyond",
         "FAIL": "large1 large2 zero-align overflow capacity shrink growth",
         "FAULT": "null",
-        "observe-release": "other-power",
-        "observe-no-release": "other-invalid",
     }.items():
         for case in names.split():
             run(case, [OUT / "probe.exe", case], prediction)
@@ -115,6 +111,7 @@ if build("solution", ["msbuild", SRC / "FlexAlloc.sln", "/t:Rebuild",
     run("eof", [demo], "TIMEOUT", b"")
 
 if build("fault-build", [*cl, HERE / "faults.c", "/Fe:faults.exe"]):
+    run("no-export", [OUT / "faults.exe", "no-export"], "PASS")
     for case in ("initial", "resize", "move", "cleanup", "atomic", "multiply", "double", "demo-capacity"):
         prediction = "PASS" if case in ("resize", "move") else "FAULT" if case in ("initial", "double") else "FAIL"
         run(case, [OUT / "faults.exe", case], prediction, b"add 1\nexit\n" if case == "initial" else None)

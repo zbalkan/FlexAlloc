@@ -15,11 +15,18 @@ static LPVOID WINAPI controlled_alloc(LPVOID address, SIZE_T size, DWORD type, D
     return result;
 }
 
+static int no_export;
+static FARPROC WINAPI lookup(HMODULE module, LPCSTR name) {
+    return no_export ? NULL : GetProcAddress(module, name);
+}
+
+#define GetProcAddress lookup
 #define VirtualAlloc controlled_alloc
 #define main demo_main
 #include "../src/FlexAlloc.Demo/main.c"
 #undef main
 #undef VirtualAlloc
+#undef GetProcAddress
 
 #define CHECK(expr) do { if (!(expr)) { puts(#expr); return 1; } } while (0)
 
@@ -29,7 +36,16 @@ int main(int argc, char **argv) {
     DynamicArray a;
     MEMORY_BASIC_INFORMATION info;
     size_t page = getSystemPageSize();
-    if (!strcmp(argv[1], "initial")) {
+    if (!strcmp(argv[1], "no-export")) {
+        no_export = 1;
+        memory_block b = allocate(16, 1u << 20);
+        CHECK(!b.ptr && !b.size);
+        b = allocate(16, 16);
+        CHECK(b.ptr);
+        b.size = 16;
+        deallocate(b, 16);
+        CHECK(VirtualQuery(reservation, &info, sizeof(info)) && info.State == MEM_FREE);
+    } else if (!strcmp(argv[1], "initial")) {
         reject_all = 1;
         CHECK(demo_main() != 0 && requests == 1);
     } else if (!strcmp(argv[1], "cleanup")) {
