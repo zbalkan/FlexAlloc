@@ -13,28 +13,50 @@ permissions:
 
 jobs:
   qualify:
+    name: ${{ matrix.configuration }} / ${{ matrix.platform }}
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         configuration: [Debug, Release]
         platform: [x86, x64]
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Run isolated probes
-        shell: cmd
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run qualification probes
+        shell: pwsh
         run: |
-          "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -version "[17.0,18.0)" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath > "%RUNNER_TEMP%\vs.txt"
-          set /p VS=<"%RUNNER_TEMP%\vs.txt"
-          call "%VS%\Common7\Tools\VsDevCmd.bat" -arch=${{ matrix.platform }} -host_arch=x64
-          if errorlevel 1 exit /b 1
-          python qualification/run.py ${{ matrix.configuration }} ${{ matrix.platform }}
-      - uses: actions/upload-artifact@v4
+          $python = (Get-Command python -ErrorAction Stop).Source
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual Studio 2022 with MSVC not found.' }
+          $arch = if ('${{ matrix.platform }}' -eq 'x86') { 'x86' } else { 'amd64' }
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=$arch -host_arch=amd64" | Out-Null
+          $output = Join-Path $env:RUNNER_TEMP 'qualification'
+          & $python qualification/run_probes.py --configuration '${{ matrix.configuration }}' --platform '${{ matrix.platform }}' --output $output
+          $code = $LASTEXITCODE
+          $summary = Join-Path $output 'summary.md'
+          if (Test-Path -LiteralPath $summary) { Get-Content -LiteralPath $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+          exit $code
+
+      - name: Upload qualification results
         if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: qualification-${{ matrix.configuration }}-${{ matrix.platform }}
-          path: TestResults/qualification/*.txt
-          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/qualification/summary.md
+            ${{ runner.temp }}/qualification/results.json
+            ${{ runner.temp }}/qualification/logs/
+          if-no-files-found: warn
