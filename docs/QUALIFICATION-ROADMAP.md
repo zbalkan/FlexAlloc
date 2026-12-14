@@ -70,8 +70,8 @@ Each gate after Q03 is one PR that solves one problem.
 | Phase | Deliverable / gate | Depends on | State |
 |---|---|---|---|
 | Q00 | Record specs, scope, baseline and expected outcomes before tests | — | Complete |
-| Q01 | Add isolated native and demo baseline probes; retain normal CI | Q00 | Planned |
-| Q02 | Execute x86/x64 Debug/Release, classify every result, record logs and amend hypotheses; no fixes | Q01 | Planned |
+| Q01 | Add isolated native and demo baseline probes; retain normal CI | Q00 | [Complete](QUALIFICATION-RESULTS.md) |
+| Q02 | Execute x86/x64 Debug/Release, classify every result, record logs and amend hypotheses; no fixes | Q01 | [Complete](QUALIFICATION-RESULTS.md) |
 | Q03 | Add deterministic fault-injection/overflow and negative controls; classify remaining gaps | Q02 | Planned |
 | Q04 | Consolidate header and project paths (T4); behaviour-neutral, existing CI passes | Q02 | Planned |
 | Q05 | Correct linkage, prototypes and includes (L2, L8); multi-TU C and C++ probes pass | Q04 | Planned |
