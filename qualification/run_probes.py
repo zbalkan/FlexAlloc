@@ -380,10 +380,12 @@ def run_probe_executable(
     expectation: Expectation,
     build: BuildResult,
     env_overrides: dict[str, str] | None = None,
+    probe_case: str | None = None,
 ) -> Observation:
+    """Run one probe case; probe_case names a different probe case than the expectation's."""
     if not build.ok:
         raise InfraError(f"probe build failed; see {build.log_path.name}")
-    argv = [str(build.exe), expectation.case_id]
+    argv = [str(build.exe), probe_case or expectation.case_id]
     result = run_process(argv, env=with_environment(env_overrides), timeout=context.timeout)
     context.write_case_log(expectation.case_id, process_log(result, env_overrides=env_overrides))
     lines = result.text.splitlines()
@@ -593,6 +595,62 @@ FAULT_DEMO_CASES = {
 def fault_demo_case(context: Context, expectation: Expectation) -> Observation:
     fail_at, demo_case = FAULT_DEMO_CASES[expectation.case_id]
     return run_demo(context, expectation, build_fault_demo(context), demo_case, {FAIL_AT_VARIABLE: fail_at})
+
+
+@dataclass(frozen=True)
+class Mutation:
+    """A deliberate defect in a copy of the demo's header, and the probe that must catch it."""
+
+    target_case: str
+    anchor: str
+    replacement: str
+
+
+# Each target passes against the unchanged header and must fail against its mutant.
+CONTROLS = {
+    "control_no_release": Mutation(
+        "release_default",
+        "VirtualFree(block.ptr, 0, MEM_RELEASE);",
+        "(void)0; /* control: release dropped */",
+    ),
+    "control_expand_never": Mutation(
+        "expand_within_page",
+        "return 1;",
+        "return 0; /* control: growth always refused */",
+    ),
+    "control_dirty_allocation": Mutation(
+        "alloc_basic",
+        "result.size = size;",
+        "result.size = size; /* control: non-zero initial bytes */ "
+        "{ unsigned char* dirty = (unsigned char*)result.ptr; "
+        "for (size_t i = 0; i < size; ++i) { dirty[i] = 0xCD; } }",
+    ),
+}
+
+
+def build_mutant(context: Context, control_id: str, mutation: Mutation) -> BuildResult:
+    header = (DEMO_DIR / "FlexAlloc.h").read_text(encoding="utf-8")
+    occurrences = header.count(mutation.anchor)
+    if occurrences != 1:
+        raise InfraError(f"mutation anchor {mutation.anchor!r} found {occurrences} times; expected once")
+    mutant_dir = context.work_dir / "mutants" / control_id
+    mutant_dir.mkdir(parents=True, exist_ok=True)
+    (mutant_dir / "FlexAlloc.h").write_text(header.replace(mutation.anchor, mutation.replacement), encoding="utf-8")
+    return context.build_once(
+        control_id,
+        lambda: context.toolchain.compile(control_id, [PROBES_DIR / "probe_main.c"], include_dirs=(mutant_dir,)),
+    )
+
+
+@register(*CONTROLS)
+def negative_control(context: Context, expectation: Expectation) -> Observation:
+    mutation = CONTROLS[expectation.case_id]
+    build = build_mutant(context, expectation.case_id, mutation)
+    target = run_probe_executable(context, expectation, build, probe_case=mutation.target_case)
+    detail = f"{mutation.target_case} under the mutation: {target.outcome}"
+    if target.detail:
+        detail += f"; {target.detail}"
+    return Observation(target.outcome, target.outcome, detail)
 
 
 TESTS_DIR = REPO_ROOT / "src" / "FlexAlloc.Tests"
