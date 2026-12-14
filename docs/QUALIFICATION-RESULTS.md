@@ -28,3 +28,15 @@ All 31 outcomes matched predictions. No infrastructure failures or inconclusive
 cases. The two tracked headers compared byte for byte equal. The test project
 already listed the absent parent header while the compiler found its local copy.
 The baseline prediction column remains historical as fixes land.
+
+## Q03 controlled failures
+
+[Run 49297522289](https://github.com/zbalkan/FlexAlloc/actions/runs/49297522289)
+at f71558e gave the same results in all four jobs. The test build, failed
+resize ownership and successful move controls passed. Initial allocation
+failure followed by add and the synthetic doubling case faulted. The
+multiplication case reached the allocator and the demo ignored committed
+capacity. The arithmetic cases use artificial unit inputs only. The cleanup
+and atomic cases did not reach a separate commitment call on this baseline.
+They are regression requirements for the new implementation. The baseline
+results give no evidence of a cleanup failure on a separate commit path.
