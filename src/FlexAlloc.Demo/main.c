@@ -17,68 +17,50 @@ typedef struct {
     size_t alignment;
 } DynamicArray;
 
-// Initialize the dynamic array
-static void initArray(DynamicArray* array, size_t initial_capacity, size_t alignment) {
+static int initArray(DynamicArray* array, size_t initial_capacity, size_t alignment) {
     array->data = NULL;
-    array->size = 0;
-    array->capacity = initial_capacity;
+    array->size = array->capacity = 0;
     array->alignment = alignment;
+    if (initial_capacity > SIZE_MAX / sizeof(int)) return 0;
     memory_block block = allocate(initial_capacity * sizeof(int), alignment);
-    if (block.ptr != NULL) {
-        array->data = (int*)block.ptr;
-        memset(array->data, 0, initial_capacity * sizeof(int)); // Initialize memory
-    }
-    else {
-        printf("Failed to allocate initial memory.\n");
-    }
+    if (!block.ptr) return 0;
+    array->data = (int*)block.ptr;
+    array->capacity = block.size / sizeof(int);
+    return 1;
 }
 
-// Free the dynamic array
 static void freeArray(DynamicArray* array) {
-    if (array->data != NULL) {
-        deallocate((memory_block) { array->data, array->capacity * sizeof(int) }, array->alignment);
-        array->data = NULL;
-    }
-    array->size = 0;
-    array->capacity = 0;
+    memory_block block = { array->data, array->capacity * sizeof(int) };
+    deallocate(block, array->alignment);
+    array->data = NULL;
+    array->size = array->capacity = 0;
 }
 
-// Resize the dynamic array
 static int resizeArray(DynamicArray* array, size_t new_capacity) {
-    if (new_capacity > array->capacity) {
-        memory_block block = { array->data, array->capacity * sizeof(int) };
-        if (try_expand(&block, new_capacity * sizeof(int))) {
-            array->data = (int*)block.ptr;
-            array->capacity = new_capacity;
-        }
-        else {
-            memory_block new_block = allocate(new_capacity * sizeof(int), array->alignment);
-            if (new_block.ptr != NULL) {
-                memcpy(new_block.ptr, array->data, array->size * sizeof(int));
-                deallocate((memory_block) { array->data, array->capacity * sizeof(int) }, array->alignment);
-                array->data = (int*)new_block.ptr;
-                array->capacity = new_capacity;
-            }
-            else {
-                printf("Failed to allocate memory during resize.\n");
-                return 0; // Failure
-            }
-        }
+    if (new_capacity <= array->capacity) return 1;
+    if (new_capacity > SIZE_MAX / sizeof(int)) return 0;
+    size_t bytes = new_capacity * sizeof(int);
+    memory_block block = { array->data, array->capacity * sizeof(int) };
+    if (!try_expand(&block, bytes)) {
+        memory_block replacement = allocate(bytes, array->alignment);
+        if (!replacement.ptr) return 0;
+        if (array->size)
+            memcpy(replacement.ptr, array->data, array->size * sizeof(int));
+        deallocate(block, array->alignment);
+        block = replacement;
     }
-    return 1; // Success
+    array->data = (int*)block.ptr;
+    array->capacity = block.size / sizeof(int);
+    return 1;
 }
 
-// Add an element to the dynamic array
 static int addElement(DynamicArray* array, int element) {
     if (array->size == array->capacity) {
-        size_t new_capacity = array->capacity * 2;
-        if (!resizeArray(array, new_capacity)) {
-            return 0; // Failure
-        }
+        if (!array->capacity || array->capacity > SIZE_MAX / 2 ||
+            !resizeArray(array, array->capacity * 2)) return 0;
     }
-    array->data[array->size] = element;
-    array->size++;
-    return 1; // Success
+    array->data[array->size++] = element;
+    return 1;
 }
 
 // Print the dynamic array
@@ -118,7 +100,10 @@ static void processCommand(DynamicArray* array, const char* command, int value) 
 
 int main() {
     DynamicArray array;
-    initArray(&array, INITIAL_CAPACITY, ALIGNMENT);
+    if (!initArray(&array, INITIAL_CAPACITY, ALIGNMENT)) {
+        fputs("Failed to allocate initial memory.\n", stderr);
+        return EXIT_FAILURE;
+    }
 
     char input[INPUT_BUFFER_SIZE];
     char command[COMMAND_SIZE];
