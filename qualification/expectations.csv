@@ -52,6 +52,8 @@ demo_committed_capacity,assert,D4,D03,all,FAIL,PASS,Q03
 control_no_release,control,T1,A04,all,FAIL,FAIL,Q03
 control_expand_never,control,T3,A05,all,FAIL,FAIL,Q03
 control_dirty_allocation,control,Control,A03,all,FAIL,FAIL,Q03
+analyze_setup_null,assert,Design,B02,all,n/a,PASS,Q13
+analyze_setup_array,assert,Design,B02,all,n/a,PASS,Q13
 analyze_sal_control,assert,Design,B02,all,n/a,PASS,Q13
 analyze_overrun_parameter,assert,Design,B02,all,n/a,PASS,Q13
 analyze_overrun_ordered,characterise,Design,B02,all,n/a,warned,Q13
