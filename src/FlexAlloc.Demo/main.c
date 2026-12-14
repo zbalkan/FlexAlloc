@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "FlexAlloc.h"
+#include "../FlexAlloc.h"
 
 // Constants for initial settings
 #define INITIAL_CAPACITY 4
