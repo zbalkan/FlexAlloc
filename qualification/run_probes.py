@@ -19,6 +19,7 @@ import csv
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -373,6 +374,37 @@ def run_probe_executable(context: Context, expectation: Expectation, build: Buil
 @register(*PROBE_CASES)
 def probe_case(context: Context, expectation: Expectation) -> Observation:
     return run_probe_executable(context, expectation, build_probe(context))
+
+
+# Two translation units that both include the header. C and C++ copies of the
+# header's functions mangle differently, so a mixed pair can link at baseline.
+MULTI_TU_SOURCES = {
+    "multi_tu_c": ("tu_a.c", "tu_main.c"),
+    "multi_tu_cpp": ("tu_a.cpp", "tu_main.cpp"),
+    "multi_tu_mixed": ("tu_a.c", "tu_main.cpp"),
+}
+# C symbols print bare (_allocate on x86); C++ symbols print as a quoted signature.
+DUPLICATE_SYMBOL_PATTERN = re.compile(r'LNK2005: (?:"([^"]+)"|(\S+))')
+
+
+@register(*MULTI_TU_SOURCES)
+def multi_tu_case(context: Context, expectation: Expectation) -> Observation:
+    sources = [PROBES_DIR / name for name in MULTI_TU_SOURCES[expectation.case_id]]
+    build = context.toolchain.compile(expectation.case_id, sources, include_dirs=(DEMO_DIR,))
+    if not build.ok:
+        duplicates = sorted({quoted or bare for quoted, bare in DUPLICATE_SYMBOL_PATTERN.findall(build.log)})
+        if not duplicates:
+            raise InfraError(f"build failed without duplicate symbols; see {build.log_path.name}")
+        return Observation(FAIL, detail=f"link failed, duplicate symbols: {', '.join(duplicates)}")
+    result = run_process([str(build.exe)], timeout=context.timeout)
+    context.write_case_log(expectation.case_id, process_log(result))
+    if result.timed_out:
+        return Observation(TIMEOUT, detail=describe_exit(result))
+    if is_abnormal_exit(result.returncode):
+        return Observation(FAULT, detail=describe_exit(result))
+    if result.returncode != 0:
+        return Observation(FAIL, detail=f"linked, but the allocation check {describe_exit(result)}")
+    return Observation(PASS, detail="linked and ran")
 
 
 def judge(expectation: Expectation, observation: Observation) -> Result:
