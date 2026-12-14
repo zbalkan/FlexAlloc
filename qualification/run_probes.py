@@ -371,11 +371,21 @@ def build_probe(context: Context) -> BuildResult:
     )
 
 
-def run_probe_executable(context: Context, expectation: Expectation, build: BuildResult) -> Observation:
+def with_environment(overrides: dict[str, str] | None) -> dict[str, str] | None:
+    return {**os.environ, **overrides} if overrides else None
+
+
+def run_probe_executable(
+    context: Context,
+    expectation: Expectation,
+    build: BuildResult,
+    env_overrides: dict[str, str] | None = None,
+) -> Observation:
     if not build.ok:
         raise InfraError(f"probe build failed; see {build.log_path.name}")
-    result = run_process([str(build.exe), expectation.case_id], timeout=context.timeout)
-    context.write_case_log(expectation.case_id, process_log(result))
+    argv = [str(build.exe), expectation.case_id]
+    result = run_process(argv, env=with_environment(env_overrides), timeout=context.timeout)
+    context.write_case_log(expectation.case_id, process_log(result, env_overrides=env_overrides))
     lines = result.text.splitlines()
     details = [line[len("DETAIL "):] for line in lines if line.startswith("DETAIL ")]
     observed = next((line[len("OBSERVED "):].strip() for line in lines if line.startswith("OBSERVED ")), None)
@@ -483,11 +493,24 @@ def build_demo(context: Context) -> BuildResult:
     return context.build_once("demo", lambda: context.toolchain.msbuild("demo", DEMO_PROJECT))
 
 
-def run_demo(context: Context, expectation: Expectation, build: BuildResult, demo_case: DemoCase) -> Observation:
+def run_demo(
+    context: Context,
+    expectation: Expectation,
+    build: BuildResult,
+    demo_case: DemoCase,
+    env_overrides: dict[str, str] | None = None,
+) -> Observation:
     if not build.ok:
         raise InfraError(f"demo build failed; see {build.log_path.name}")
-    result = run_process([str(build.exe)], stdin=demo_case.stdin, timeout=demo_case.timeout or context.timeout)
-    context.write_case_log(expectation.case_id, process_log(result, stdin=demo_case.stdin))
+    result = run_process(
+        [str(build.exe)],
+        stdin=demo_case.stdin,
+        env=with_environment(env_overrides),
+        timeout=demo_case.timeout or context.timeout,
+    )
+    context.write_case_log(
+        expectation.case_id, process_log(result, stdin=demo_case.stdin, env_overrides=env_overrides)
+    )
     if result.timed_out:
         return Observation(TIMEOUT, detail=describe_exit(result))
     if is_abnormal_exit(result.returncode):
@@ -499,6 +522,77 @@ def run_demo(context: Context, expectation: Expectation, build: BuildResult, dem
 @register(*DEMO_CASES)
 def demo_case_runner(context: Context, expectation: Expectation) -> Observation:
     return run_demo(context, expectation, build_demo(context), DEMO_CASES[expectation.case_id])
+
+
+FAULT_SHIM = PROBES_DIR / "fault_shim.h"
+FAIL_AT_VARIABLE = "FLEXALLOC_FAIL_VIRTUALALLOC_AT"
+
+
+def build_fault_probe(context: Context) -> BuildResult:
+    """The probe with every VirtualAlloc call routed through the fault shim."""
+    return context.build_once(
+        "probe_fault",
+        lambda: context.toolchain.compile(
+            "probe_fault",
+            [PROBES_DIR / "probe_main.c"],
+            include_dirs=(DEMO_DIR,),
+            forced_includes=(FAULT_SHIM,),
+        ),
+    )
+
+
+def build_fault_demo(context: Context) -> BuildResult:
+    """The unchanged demo source with the fault shim forced in; compiled with cl, not MSBuild."""
+    return context.build_once(
+        "demo_fault",
+        lambda: context.toolchain.compile("demo_fault", [DEMO_DIR / "main.c"], forced_includes=(FAULT_SHIM,)),
+    )
+
+
+@register("alloc_failure")
+def alloc_failure(context: Context, expectation: Expectation) -> Observation:
+    return run_probe_executable(context, expectation, build_fault_probe(context), {FAIL_AT_VARIABLE: "1"})
+
+
+def expect_rejected_or_terminated(output: str, returncode: int) -> str:
+    """D02 after a failed initial allocation: exit with an error, or reject the add."""
+    if returncode != 0:
+        return ""
+    printed = last_array_size(output)
+    return "" if printed == 0 else f"array size {printed} without a backing allocation"
+
+
+# The demo grows in place up to one page (1024 ints) without calling VirtualAlloc,
+# so the 1025th add is the first that needs the second VirtualAlloc call.
+RESIZE_FAILURE_ELEMENTS = 1025
+
+
+def expect_resize_rejected(output: str, returncode: int) -> str:
+    """D02 after a failed resize: the add is rejected and the array keeps its elements."""
+    reason = expect_array(RESIZE_FAILURE_ELEMENTS - 1)(output, returncode)
+    if reason:
+        return reason
+    if f"Failed to add element {RESIZE_FAILURE_ELEMENTS - 1}" not in output:
+        return "failed add not reported"
+    return ""
+
+
+FAULT_DEMO_CASES = {
+    "demo_initial_failure": ("1", DemoCase(b"add 1\nprint\nexit\n", expect_rejected_or_terminated)),
+    "demo_resize_failure": (
+        "2",
+        DemoCase(
+            b"".join(f"add {i}\n".encode() for i in range(RESIZE_FAILURE_ELEMENTS)) + b"print\nexit\n",
+            expect_resize_rejected,
+        ),
+    ),
+}
+
+
+@register(*FAULT_DEMO_CASES)
+def fault_demo_case(context: Context, expectation: Expectation) -> Observation:
+    fail_at, demo_case = FAULT_DEMO_CASES[expectation.case_id]
+    return run_demo(context, expectation, build_fault_demo(context), demo_case, {FAIL_AT_VARIABLE: fail_at})
 
 
 TESTS_DIR = REPO_ROOT / "src" / "FlexAlloc.Tests"

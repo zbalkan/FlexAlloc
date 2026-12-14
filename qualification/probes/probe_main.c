@@ -390,6 +390,17 @@ static int caseExpandPageToPage(void) {
     return ok ? PROBE_PASS : PROBE_FAIL;
 }
 
+// A02 under an injected failure: when VirtualAlloc fails, allocate returns {NULL, 0}.
+// Meaningful only in the fault-injection build run with FLEXALLOC_FAIL_VIRTUALALLOC_AT=1.
+static int caseAllocFailure(void) {
+#ifndef FLEXALLOC_FAULT_SHIM_H
+    printf("DETAIL built without probes/fault_shim.h\n");
+    return PROBE_INFRA;
+#else
+    return expectEmpty(allocate(1024, 16), "allocate(1024, 16) with the first VirtualAlloc failing");
+#endif
+}
+
 typedef int (*ProbeCase)(void);
 
 static const struct {
@@ -415,6 +426,7 @@ static const struct {
     { "expand_non_shrinking", caseExpandNonShrinking },
     { "expand_beyond_reservation", caseExpandBeyondReservation },
     { "expand_page_to_page", caseExpandPageToPage },
+    { "alloc_failure", caseAllocFailure },
 };
 
 int main(int argc, char** argv) {
