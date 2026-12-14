@@ -31,6 +31,10 @@ The allocator probes use `VirtualQuery` as their oracle rather than the allocato
 
 Characterisation cases record an observed token (for example `released` or `retained`) instead of asserting a contract. A run fails when any assertion is not `PASS`, any characterisation cannot be observed, any negative control goes undetected, any runner lacks a pre-registered prediction, or any infrastructure step breaks. The summary shows separately whether each prediction held.
 
+## Continuous integration
+
+`.github/workflows/qualification.yml` runs the suite on `windows-2022` for Debug and Release on x86 and x64, on pushes to `test/allocator-contract-qualification` and on manual dispatch. Each job enters a Visual Studio developer shell for its target architecture, writes `summary.md` to the job summary, and uploads `summary.md`, `results.json` and the logs as an artifact, also when the job fails. The jobs are red at baseline by design. The existing `windows-tests.yml` workflow is unchanged and stays independent.
+
 ## Running locally
 
 From a Visual Studio 2022 developer shell whose target architecture matches `--platform`:
