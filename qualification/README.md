@@ -13,12 +13,15 @@ This directory holds the qualification suite described in [the roadmap](../docs/
 | `probes/faults.c` | Fault probes; compiles the demo into its own translation unit and intercepts `VirtualAlloc` and `GetProcAddress` |
 | `probes/compat.c` | Reports whether this host's KernelBase exports `VirtualAlloc2`; also runnable by hand on candidate systems |
 | `controls/FlexAlloc.h` | Negative-control wrapper that injects one defect around the real header |
+| `analysis/overrun.c`, `analysis/growth.c` | `/analyze` probes for the SAL annotations in `src/FlexAlloc.h` |
 
 The demo cases build `src/FlexAlloc.Demo/FlexAlloc.Demo.vcxproj` unchanged with MSBuild, feed each one a scripted input on stdin, and judge it by the last `Array size` line it prints. A command the D01 grammar rejects must leave the array empty, and a rejected `print` must not print. The EOF case gets a five-second timeout; the harness keeps only the first MiB of output, because the original demo printed its prompt without end after EOF.
 
 Fault injection uses `probes/faults.c`. It compiles the demo's `main.c` into its own translation unit, renaming `main`, and routes `VirtualAlloc` and `GetProcAddress` through in-process switches: reject every call, reject only commits, or hide `VirtualAlloc2`. Each case fails exactly the operation it names, so the cases do not depend on how many calls an implementation makes. The cases cover allocation failure, commit-failure cleanup, failed-growth atomicity, a missing `VirtualAlloc2` export, the demo's initial allocation failure, failed and successful resizes, element-count and doubling overflow, and the demo's use of committed capacity. Production sources are unchanged.
 
 Negative controls show that the probes detect the defects they guard against. `controls/FlexAlloc.h` includes the real header with its entry points renamed and exposes the API again with one defect selected by `FLEXALLOC_CONTROL`: `deallocate` releases nothing, `try_expand` refuses all growth, or new blocks are filled with `0xCD`. Each control builds the unchanged probes against the wrapper and runs one probe that passes against the real header; the control holds when that probe fails. Because the defect sits at the API boundary, the controls follow any implementation of the header.
+
+The `/analyze` cases compile each analysis probe with `cl /analyze /c` and read the C6xxx warnings reported against it. `overrun.c` writes one byte past `block.size` and must raise C6386, which shows that the `_Field_size_bytes_(size)` annotation reaches the analyser; `growth.c` writes within `block.size` before and after a successful `try_expand` and must raise no C6385 or C6386, which shows that the success postcondition on `try_expand` carries the new size. A third case records any analysis warning raised inside the header itself.
 
 Source and build characterisations record facts that the gates changed: how many copies of `FlexAlloc.h` exist under `src` and whether they agree, whether every `ClInclude` in the tests project exists, whether the demo's own MSBuild log contains C4996 and, per configuration, LNK4075, and whether the host exports `VirtualAlloc2`.
 
