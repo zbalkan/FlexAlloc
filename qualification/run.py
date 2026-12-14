@@ -71,6 +71,9 @@ def run(name, args, prediction, data=None, check=None):
     record(name, prediction, outcome, code, output if data is None else "")
 
 
+if build("compat-build", [*cl, HERE / "compat.c", "/Fe:compat.exe"]):
+    run("compat", [OUT / "compat.exe"], "PASS")
+
 if build("probe-build", [*cl, HERE / "probe.c", "/Fe:probe.exe"]):
     for prediction, names in {
         "PASS": "basic release invalid-align zero-size within empty beyond",

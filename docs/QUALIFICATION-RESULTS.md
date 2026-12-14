@@ -40,3 +40,19 @@ capacity. The arithmetic cases use artificial unit inputs only. The cleanup
 and atomic cases did not reach a separate commitment call on this baseline.
 They are regression requirements for the new implementation. The baseline
 results give no evidence of a cleanup failure on a separate commit path.
+
+## Q06 reservation and platform decision
+
+Use the system allocation granularity for the reservation and commit only
+the requested pages. Reject zero sizes. Keep the reservation base as the
+public pointer. This avoids extra ownership metadata or address searches.
+For power-of-two alignments through the allocation granularity use VirtualAlloc.
+Above it, resolve VirtualAlloc2 from KernelBase at runtime. Return an empty block
+if unavailable. A legacy over-allocation path would require a second release
+and growth model. There is no requirement to support that cost.
+
+Target the Windows 10 1803 API set or later for extended alignment. Run
+'cl /W4 /WX qualification\compat.c' in a developer prompt and record
+'ver' and 'compat.exe' on each candidate system. Exit 2 means the export
+is absent, 3 means the module query failed. The Windows matrix checks the
+modern API on Server 2022. Native 1607/LTSC 2016 remains unqualified.
