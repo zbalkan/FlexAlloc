@@ -1,8 +1,9 @@
 //  SPDX-FileCopyrightText: 2026 Zafer Balkan <zafer@zaferbalkan.com>
 //  SPDX-License-Identifier: MIT
 
-// /analyze probe (Q13). Writing one byte past block.size must raise C6386,
-// which shows that the SAL annotation on memory_block reaches the analyser.
+// /analyze probe (Q13), recorded only. A block returned by allocate and held in a
+// local: does the analyser apply the field annotation and flag a write one byte past
+// block.size? The first Windows run (c8a7e80) reported no warning.
 #include "FlexAlloc.h"
 
 void analysisOverrun(void) {
