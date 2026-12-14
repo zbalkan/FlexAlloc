@@ -6,6 +6,7 @@
 
 #include <windows.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef struct {
     void* ptr;
@@ -13,7 +14,7 @@ typedef struct {
 } memory_block;
 
 /// Retrieve the system's page size.
-size_t getSystemPageSize() {
+static inline size_t getSystemPageSize(void) {
     SYSTEM_INFO sysInfo;
     GetSystemInfo(&sysInfo);
     return sysInfo.dwPageSize;
@@ -22,7 +23,7 @@ size_t getSystemPageSize() {
 /// Allocate memory with given size and alignment.
 /// On success, returns a memory_block with a valid pointer and actual size.
 /// On failure, returns a memory_block with ptr == NULL and size == 0.
-memory_block allocate(size_t size, size_t alignment) {
+static inline memory_block allocate(size_t size, size_t alignment) {
     memory_block result = { NULL, 0 };
 
     // Ensure alignment is a power of two
@@ -52,7 +53,7 @@ memory_block allocate(size_t size, size_t alignment) {
 }
 
 /// Deallocate the memory block with the given alignment.
-void deallocate(memory_block block, size_t alignment) {
+static inline void deallocate(memory_block block, size_t alignment) {
     // Ensure alignment is a power of two
     if ((alignment & (alignment - 1)) != 0 || block.ptr == NULL) {
         return;
@@ -70,7 +71,7 @@ void deallocate(memory_block block, size_t alignment) {
 
 /// Attempt to expand the memory block in-place to the new size.
 /// Returns 1 if successful, otherwise 0.
-int try_expand(memory_block* block, size_t new_size) {
+static inline int try_expand(memory_block* block, size_t new_size) {
     if (block->ptr != NULL) {
         // Calculate the current allocation size with alignment
         size_t alignment = getSystemPageSize();
