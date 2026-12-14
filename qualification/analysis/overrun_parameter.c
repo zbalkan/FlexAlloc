@@ -2,11 +2,11 @@
 //  SPDX-License-Identifier: MIT
 
 // /analyze probe (Q13). A block passed in as a parameter carries the field annotation
-// at function entry, so a write one byte past block.size must raise C6386.
+// at function entry. With its size pinned to 4096, writing 4097 bytes must raise C6386.
 #include "FlexAlloc.h"
 
 void analysisOverrunParameter(memory_block block) {
-    if (block.ptr != NULL) {
-        memset(block.ptr, 0, block.size + 1);
+    if (block.ptr != NULL && block.size == 4096) {
+        memset(block.ptr, 0, 4097);
     }
 }

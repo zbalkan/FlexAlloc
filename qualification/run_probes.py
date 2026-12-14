@@ -652,11 +652,15 @@ def analyze_probe(context: Context, name: str) -> BuildResult:
     return build
 
 
-# Each /analyze probe and what its warnings must show: "present" asserts C6386,
-# "absent" asserts no C6385 or C6386, and "observe" records warned or silent.
+# Each /analyze probe and what its warnings must show: a warning code asserts that the
+# code is present, "absent" asserts no C6385 or C6386, and "observe" records warned or
+# silent. The FlexAlloc probes pin the block size with a branch, because the analyser
+# does not flag a symbolic size + 1, which could wrap to zero.
 ANALYSIS_CASES = {
-    "analyze_sal_control": ("sal_control", "present"),
-    "analyze_overrun_parameter": ("overrun_parameter", "present"),
+    "analyze_setup_null": ("setup_null", "C6011"),
+    "analyze_setup_array": ("setup_array", "C6386"),
+    "analyze_sal_control": ("sal_control", "C6386"),
+    "analyze_overrun_parameter": ("overrun_parameter", "C6386"),
     "analyze_overrun_ordered": ("overrun_ordered", "observe"),
     "analyze_overrun_local": ("overrun_local", "observe"),
     "analyze_growth_clean": ("growth", "absent"),
@@ -674,9 +678,9 @@ def analysis_case(context: Context, expectation: Expectation) -> Observation:
     detail = f"{name}.c: {', '.join(found) or 'no analysis warnings'}"
     if mode == "observe":
         return Observation(PASS, "warned" if buffer else "silent", detail)
-    if mode == "present":
-        return Observation(PASS if "C6386" in found else FAIL, detail=detail)
-    return Observation(FAIL if buffer else PASS, detail=detail)
+    if mode == "absent":
+        return Observation(FAIL if buffer else PASS, detail=detail)
+    return Observation(PASS if mode in found else FAIL, detail=detail)
 
 
 @register("analyze_header_warnings")
