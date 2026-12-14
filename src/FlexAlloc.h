@@ -5,13 +5,15 @@
 #define FLEX_ALLOC_H
 
 #include <windows.h>
+#include <sal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <assert.h>
 #include <string.h>
 
+/* The SAL annotations are empty outside /analyze; there they tie ptr to size. */
 typedef struct {
-    void* ptr;
+    _Field_size_bytes_(size) void* ptr;
     size_t size;
 } memory_block;
 
@@ -81,7 +83,9 @@ static inline void deallocate(memory_block block, size_t alignment) {
 }
 
 /// Grow within the original reservation. Never move or shrink the block.
-static inline int try_expand(memory_block *block, size_t new_size) {
+/// On success the block holds at least new_size bytes.
+_Success_(return != 0) _Post_satisfies_(block->size >= new_size)
+static inline int try_expand(_Inout_opt_ memory_block *block, size_t new_size) {
     if (!block || !block->ptr || !block->size) return 0;
     if (new_size <= block->size) return 1;
 

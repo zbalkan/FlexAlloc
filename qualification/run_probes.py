@@ -36,6 +36,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 QUALIFICATION_DIR = REPO_ROOT / "qualification"
 EXPECTATIONS_PATH = QUALIFICATION_DIR / "expectations.csv"
 PROBES_DIR = QUALIFICATION_DIR / "probes"
+ANALYSIS_DIR = QUALIFICATION_DIR / "analysis"
 CONTROLS_DIR = QUALIFICATION_DIR / "controls"
 SRC_DIR = REPO_ROOT / "src"
 HEADER_DIR = SRC_DIR  # The single FlexAlloc.h shared by the demo, the tests and the probes.
@@ -270,6 +271,21 @@ class Toolchain:
             *(str(source) for source in sources),
         ]
         return self._record(name, argv, exe, cwd=out_dir)
+
+    def analyze(self, name: str, source: Path, *, include_dirs: tuple[Path, ...] = ()) -> BuildResult:
+        """Compile one source under /analyze; analysis warnings never fail the compile."""
+        out_dir = self.work_dir / "build" / name
+        out_dir.mkdir(parents=True, exist_ok=True)
+        argv = [
+            "cl",
+            *self.compiler_flags(),
+            "/analyze",
+            "/c",
+            *(f"/I{path}" for path in include_dirs),
+            f"/Fo{out_dir}{os.sep}",
+            str(source),
+        ]
+        return self._record(name, argv, out_dir / f"{source.stem}.obj", cwd=out_dir)
 
     def msbuild(self, name: str, project: Path) -> BuildResult:
         """Build an unchanged project file with its own settings, into this run's output."""
@@ -610,6 +626,58 @@ def negative_control(context: Context, expectation: Expectation) -> Observation:
     if target.detail:
         detail += f"; {target.detail}"
     return Observation(target.outcome, target.outcome, detail)
+
+
+ANALYSIS_WARNING_PATTERN = re.compile(r"warning (C6\d{3})")
+
+
+def analysis_warnings(log: str, file_name: str) -> list[str]:
+    """Code-analysis warnings (C6xxx) that the log reports against one file."""
+    found = set()
+    for line in log.splitlines():
+        match = ANALYSIS_WARNING_PATTERN.search(line)
+        if match and file_name.lower() in line.lower():
+            found.add(match.group(1))
+    return sorted(found)
+
+
+def analyze_probe(context: Context, name: str) -> BuildResult:
+    """analysis/<name>.c compiled under /analyze against src/FlexAlloc.h."""
+    key = f"analyze_{name}"
+    build = context.build_once(
+        key, lambda: context.toolchain.analyze(key, ANALYSIS_DIR / f"{name}.c", include_dirs=(HEADER_DIR,))
+    )
+    if not build.ok:
+        raise InfraError(f"/analyze build failed; see {build.log_path.name}")
+    return build
+
+
+@register("analyze_overrun_detected")
+def analyze_overrun_detected(context: Context, expectation: Expectation) -> Observation:
+    """Q13/B02: a write one byte past block.size raises C6386, so the SAL annotation is effective."""
+    found = analysis_warnings(analyze_probe(context, "overrun").log, "overrun.c")
+    if "C6386" in found:
+        return Observation(PASS, detail=f"overrun.c: {', '.join(found)}")
+    return Observation(FAIL, detail=f"no C6386 in overrun.c; analysis warnings there: {', '.join(found) or 'none'}")
+
+
+@register("analyze_growth_clean")
+def analyze_growth_clean(context: Context, expectation: Expectation) -> Observation:
+    """Q13/B02: writes within block.size, before and after try_expand, raise no buffer warning."""
+    found = [code for code in analysis_warnings(analyze_probe(context, "growth").log, "growth.c") if code in ("C6385", "C6386")]
+    if found:
+        return Observation(FAIL, detail=f"buffer warnings in growth.c: {', '.join(found)}")
+    return Observation(PASS)
+
+
+@register("analyze_header_warnings")
+def analyze_header_warnings(context: Context, expectation: Expectation) -> Observation:
+    """Q13/B02: analysis warnings that the header itself raises in either probe."""
+    found = sorted(
+        set(analysis_warnings(analyze_probe(context, "overrun").log, "FlexAlloc.h"))
+        | set(analysis_warnings(analyze_probe(context, "growth").log, "FlexAlloc.h"))
+    )
+    return Observation(PASS, "warnings" if found else "clean", detail=", ".join(found))
 
 
 MSBUILD_NAMESPACE = {"msb": "http://schemas.microsoft.com/developer/msbuild/2003"}
