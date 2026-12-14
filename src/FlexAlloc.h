@@ -70,7 +70,7 @@ static inline memory_block allocate(size_t size, size_t alignment) {
         return result;
     }
     result.ptr = base;
-    result.size = size;
+    result.size = flex_round_up(size, sys.dwPageSize);
     return result;
 }
 
