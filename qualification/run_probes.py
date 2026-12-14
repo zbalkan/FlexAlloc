@@ -28,6 +28,7 @@ import traceback
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
+from xml.etree import ElementTree
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 QUALIFICATION_DIR = REPO_ROOT / "qualification"
@@ -498,6 +499,53 @@ def run_demo(context: Context, expectation: Expectation, build: BuildResult, dem
 @register(*DEMO_CASES)
 def demo_case_runner(context: Context, expectation: Expectation) -> Observation:
     return run_demo(context, expectation, build_demo(context), DEMO_CASES[expectation.case_id])
+
+
+TESTS_DIR = REPO_ROOT / "src" / "FlexAlloc.Tests"
+MSBUILD_NAMESPACE = {"msb": "http://schemas.microsoft.com/developer/msbuild/2003"}
+
+
+@register("header_identity")
+def header_identity(context: Context, expectation: Expectation) -> Observation:
+    """T4: the demo and the tests compile separate copies of the header."""
+    copies = (DEMO_DIR / "FlexAlloc.h", TESTS_DIR / "FlexAlloc.h")
+    missing = [str(path.relative_to(REPO_ROOT)) for path in copies if not path.is_file()]
+    if missing:
+        raise InfraError(f"header copy missing: {', '.join(missing)}")
+    identical = copies[0].read_bytes() == copies[1].read_bytes()
+    return Observation(PASS, "identical" if identical else "different")
+
+
+@register("tests_header_reference")
+def tests_header_reference(context: Context, expectation: Expectation) -> Observation:
+    """T4: every ClInclude in the tests project points at an existing file."""
+    project = TESTS_DIR / "FlexAlloc.Tests.vcxproj"
+    root = ElementTree.parse(project).getroot()
+    includes = [item.get("Include", "") for item in root.iterfind(".//msb:ClInclude", MSBUILD_NAMESPACE)]
+    dangling = [include for include in includes if not (project.parent / include.replace("\\", "/")).is_file()]
+    if dangling:
+        return Observation(PASS, "dangling", detail=f"missing: {', '.join(dangling)}")
+    return Observation(PASS, "resolves")
+
+
+# Diagnostics looked for in the unchanged demo's MSBuild log.
+BUILD_DIAGNOSTICS = {
+    "build_c4996": "warning C4996",
+    "build_lnk4075_debug": "warning LNK4075",
+    "build_lnk4075_release": "warning LNK4075",
+}
+
+
+@register(*BUILD_DIAGNOSTICS)
+def build_diagnostic(context: Context, expectation: Expectation) -> Observation:
+    build = build_demo(context)
+    if not build.ok:
+        raise InfraError(f"demo build failed; see {build.log_path.name}")
+    marker = BUILD_DIAGNOSTICS[expectation.case_id]
+    lines = sorted({line.strip() for line in build.log.splitlines() if marker in line})
+    if lines:
+        return Observation(PASS, "present", detail=f"{len(lines)} distinct line(s), first: {lines[0][:200]}")
+    return Observation(PASS, "absent")
 
 
 def judge(expectation: Expectation, observation: Observation) -> Result:
