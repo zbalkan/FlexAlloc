@@ -52,7 +52,38 @@ if unavailable. A legacy over-allocation path would require a second release
 and growth model. There is no requirement to support that cost.
 
 Target the Windows 10 1803 API set or later for extended alignment. Run
-'cl /W4 /WX qualification\compat.c' in a developer prompt and record
+'cl /W4 /WX qualification\probes\compat.c' in a developer prompt and record
 'ver' and 'compat.exe' on each candidate system. Exit 2 means the export
 is absent, 3 means the module query failed. The Windows matrix checks the
 modern API on Server 2022. Native 1607/LTSC 2016 remains unqualified.
+
+## Consolidation on master
+
+Q00-Q12 were merged into master together with the second baseline harness
+(`run_probes.py`). The suite was then consolidated into `run_probes.py`;
+`run.py`, `probe.c` and `link_*.c` were retired, and `faults.c` and
+`compat.c` moved to `qualification/probes/`. The Q02 and Q03 runs above used
+the retired harness. Its cases continue under these IDs:
+
+| Retired case | Current case |
+|---|---|
+| basic, release | alloc_basic, release_default |
+| large1, large2 | release_align_1mib, release_align_2mib |
+| zero-align, invalid-align, zero-size, overflow | alignment_zero, alignment_nonpow2, zero_size_small_alignment, overflow_large_alignment |
+| capacity, within, shrink, growth, beyond, null, empty | committed_capacity, expand_within_page, expand_non_shrinking, expand_page_to_page, expand_beyond_reservation, expand_null, expand_empty |
+| other-power, other-invalid | dealloc_mismatch_pow2, dealloc_nonpow2 |
+| TC, TP | multi_tu_c, multi_tu_cpp |
+| valid, limits, binary, missing, malformed, range, trailing, suffix | demo_valid, demo_add_limits, demo_add_binary, demo_add_missing, demo_add_malformed, demo_add_out_of_range, demo_add_trailing, demo_add_suffix |
+| print-extra, exit-extra, long, eof | demo_print_extra, demo_exit_extra, demo_long_line, demo_eof |
+| initial, resize, move | demo_initial_failure, demo_resize_failure, demo_resize_move |
+| cleanup, atomic, no-export | alloc_commit_cleanup, expand_commit_atomic, alloc2_unavailable |
+| multiply, double, demo-capacity | demo_capacity_overflow, demo_doubling_overflow, demo_committed_capacity |
+| compat | virtualalloc2_export |
+| solution | Demo project build; the solution and native tests run in `windows-tests.yml` |
+
+Cases without a retired counterpart: zero_size_large_alignment,
+huge_size_small_alignment, multi_tu_mixed, alloc_failure, the three
+negative controls, header_identity, tests_header_reference and the build
+diagnostics. `qualification/expectations.csv` records each case's baseline
+prediction and its expectation for the current code. Windows runs of Q04-Q12
+and of the consolidated suite are still to be recorded here.
