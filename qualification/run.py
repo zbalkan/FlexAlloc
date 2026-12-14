@@ -111,4 +111,9 @@ if build("solution", ["msbuild", SRC / "FlexAlloc.sln", "/t:Rebuild",
             (commands + "print\nexit\n").encode(), correct)
     run("eof", [demo], "TIMEOUT", b"")
 
+if build("fault-build", [*cl, HERE / "faults.c", "/Fe:faults.exe"]):
+    for case in ("initial", "resize", "move", "cleanup", "atomic", "multiply", "double", "demo-capacity"):
+        prediction = "PASS" if case in ("resize", "move") else "FAULT" if case in ("initial", "double") else "FAIL"
+        run(case, [OUT / "faults.exe", case], prediction, b"add 1\nexit\n" if case == "initial" else None)
+
 sys.exit(bool(errors))
