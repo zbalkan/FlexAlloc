@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+#  SPDX-FileCopyrightText: 2026 Zafer Balkan <zafer@zaferbalkan.com>
+#  SPDX-License-Identifier: MIT
+"""Run the FlexAlloc baseline qualification probes and classify every result.
+
+Every case runs in its own process. Outcomes are compared with the predictions
+pre-registered in expectations.csv. The run fails whenever an assertion is not
+met, an infrastructure step breaks, or a negative control goes undetected;
+expected failures are reported as failures, never as passes.
+
+Run it from a Visual Studio developer shell whose target architecture matches
+--platform, so that cl.exe and MSBuild.exe are on PATH.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import threading
+import traceback
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Callable
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+QUALIFICATION_DIR = REPO_ROOT / "qualification"
+EXPECTATIONS_PATH = QUALIFICATION_DIR / "expectations.csv"
+DEMO_DIR = REPO_ROOT / "src" / "FlexAlloc.Demo"
+
+PASS = "PASS"
+FAIL = "FAIL"
+FAULT = "FAULT"
+TIMEOUT = "TIMEOUT"
+INCONCLUSIVE = "INCONCLUSIVE"
+INFRA = "INFRA"
+NOT_IMPLEMENTED = "NOT_IMPLEMENTED"
+
+CONFIGURATIONS = ("Debug", "Release")
+PLATFORMS = ("x86", "x64")
+KINDS = ("assert", "characterise", "control")
+CAPTURE_LIMIT = 1 << 20
+DEFAULT_TIMEOUT = 20.0
+
+# Windows reports an unhandled exception as its NTSTATUS code (0xC0000005 for an
+# access violation); the CRT's abort() exits with 3.
+EXCEPTION_CODE_FLOOR = 0xC0000000
+ABORT_EXIT_CODE = 3
+
+
+class InfraError(Exception):
+    """A qualification step could not run; this is never evidence of a defect."""
+
+
+@dataclass(frozen=True)
+class Expectation:
+    case_id: str
+    kind: str
+    review: str
+    spec: str
+    configs: str
+    predicted: str
+    phase: str
+
+    def applies_to(self, configuration: str) -> bool:
+        return self.configs in ("all", configuration)
+
+
+@dataclass
+class Observation:
+    """What a case produced: an outcome class and, where relevant, an observed token."""
+
+    outcome: str
+    observed: str | None = None
+    detail: str = ""
+
+
+@dataclass
+class Result:
+    case_id: str
+    kind: str
+    review: str
+    spec: str
+    predicted: str
+    observed: str
+    outcome: str
+    prediction_held: bool
+    blocking: bool
+    detail: str
+
+
+@dataclass
+class ProcessResult:
+    argv: list[str]
+    returncode: int | None
+    timed_out: bool
+    output: bytes
+    output_bytes: int
+
+    @property
+    def text(self) -> str:
+        return self.output.decode("utf-8", errors="replace")
+
+
+@dataclass
+class BuildResult:
+    ok: bool
+    exe: Path | None
+    log: str
+    log_path: Path
+
+
+def load_expectations(path: Path) -> list[Expectation]:
+    with path.open(newline="", encoding="utf-8") as handle:
+        rows = [Expectation(**row) for row in csv.DictReader(handle)]
+    seen: set[str] = set()
+    for row in rows:
+        if row.kind not in KINDS:
+            raise InfraError(f"{path.name}: unknown kind {row.kind!r} for {row.case_id}")
+        if row.configs not in ("all", *CONFIGURATIONS):
+            raise InfraError(f"{path.name}: unknown configs {row.configs!r} for {row.case_id}")
+        if row.case_id in seen:
+            raise InfraError(f"{path.name}: duplicate case {row.case_id}")
+        seen.add(row.case_id)
+    return rows
+
+
+def run_process(
+    argv: list[str],
+    *,
+    stdin: bytes = b"",
+    env: dict[str, str] | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+    capture_limit: int = CAPTURE_LIMIT,
+) -> ProcessResult:
+    """Run argv in its own process, keeping at most capture_limit bytes of output.
+
+    The bound matters: the baseline demo spins on EOF and prints without limit.
+    """
+    process = subprocess.Popen(
+        argv,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=env,
+    )
+    captured = bytearray()
+    total = 0
+
+    def drain() -> None:
+        nonlocal total
+        while chunk := process.stdout.read1(65536):
+            total += len(chunk)
+            room = capture_limit - len(captured)
+            if room > 0:
+                captured.extend(chunk[:room])
+
+    def feed() -> None:
+        try:
+            process.stdin.write(stdin)
+            process.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass  # The child may exit or crash before reading its input.
+
+    reader = threading.Thread(target=drain, daemon=True)
+    writer = threading.Thread(target=feed, daemon=True)
+    reader.start()
+    writer.start()
+    timed_out = False
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        process.kill()
+        process.wait()
+    writer.join(timeout=5)
+    reader.join(timeout=5)
+    return ProcessResult(argv, process.returncode, timed_out, bytes(captured), total)
+
+
+def is_abnormal_exit(returncode: int | None) -> bool:
+    """True for an unhandled exception, a signal, or abort()."""
+    if returncode is None:
+        return True
+    return returncode < 0 or returncode >= EXCEPTION_CODE_FLOOR or returncode == ABORT_EXIT_CODE
+
+
+def describe_exit(result: ProcessResult) -> str:
+    if result.timed_out:
+        return f"timed out after producing {result.output_bytes} bytes"
+    code = result.returncode
+    if code is not None and code >= EXCEPTION_CODE_FLOOR:
+        return f"exit 0x{code:08X}"
+    return f"exit {code}"
+
+
+def suppress_error_dialogs() -> None:
+    """Keep crashing children from opening Windows error dialogs; children inherit the mode."""
+    if sys.platform == "win32":
+        import ctypes
+
+        sem_failcriticalerrors, sem_nogpfaulterrorbox, sem_noopenfileerrorbox = 0x0001, 0x0002, 0x8000
+        ctypes.windll.kernel32.SetErrorMode(
+            sem_failcriticalerrors | sem_nogpfaulterrorbox | sem_noopenfileerrorbox
+        )
+
+
+class Toolchain:
+    """MSVC driven from a developer shell; the shell decides the target architecture."""
+
+    def __init__(self, configuration: str, target: str, work_dir: Path) -> None:
+        self.configuration = configuration
+        self.target = target
+        self.work_dir = work_dir
+
+    def compiler_flags(self) -> list[str]:
+        flags = ["/nologo", "/W3", "/D_CONSOLE"]
+        if self.target == "x86":
+            flags.append("/DWIN32")
+        if self.configuration == "Debug":
+            flags += ["/Od", "/MDd", "/RTC1", "/Z7", "/D_DEBUG"]
+        else:
+            flags += ["/O2", "/MD", "/DNDEBUG"]
+        return flags
+
+    def check_target(self) -> None:
+        """Fail early if cl.exe is missing or builds for another architecture."""
+        if shutil.which("cl") is None:
+            raise InfraError("cl.exe is not on PATH; run from a Visual Studio developer shell")
+        banner = subprocess.run(["cl"], capture_output=True, text=True, errors="replace")
+        text = banner.stdout + banner.stderr
+        if f"for {self.target}" not in text:
+            first_line = text.strip().splitlines()[0] if text.strip() else "no banner"
+            raise InfraError(f"cl.exe does not target {self.target}: {first_line}")
+
+    def compile(
+        self,
+        name: str,
+        sources: list[Path],
+        *,
+        include_dirs: tuple[Path, ...] = (),
+        forced_includes: tuple[Path, ...] = (),
+    ) -> BuildResult:
+        out_dir = self.work_dir / "build" / name
+        out_dir.mkdir(parents=True, exist_ok=True)
+        exe = out_dir / f"{name}.exe"
+        argv = [
+            "cl",
+            *self.compiler_flags(),
+            *(f"/I{path}" for path in include_dirs),
+            *(f"/FI{path}" for path in forced_includes),
+            f"/Fe{exe}",
+            f"/Fo{out_dir}{os.sep}",
+            *(str(source) for source in sources),
+        ]
+        return self._record(name, argv, exe, cwd=out_dir)
+
+    def _record(self, name: str, argv: list[str], exe: Path, *, cwd: Path) -> BuildResult:
+        completed = subprocess.run(argv, capture_output=True, text=True, errors="replace", cwd=cwd)
+        log = f"$ {subprocess.list2cmdline(argv)}\n{completed.stdout}{completed.stderr}"
+        log_path = self.work_dir / "logs" / f"build-{name}.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text(log, encoding="utf-8")
+        ok = completed.returncode == 0 and exe.is_file()
+        return BuildResult(ok, exe if ok else None, log, log_path)
+
+
+@dataclass
+class Context:
+    toolchain: Toolchain
+    work_dir: Path
+    timeout: float
+    builds: dict[str, BuildResult] = field(default_factory=dict)
+
+    def build_once(self, key: str, factory: Callable[[], BuildResult]) -> BuildResult:
+        if key not in self.builds:
+            self.builds[key] = factory()
+        return self.builds[key]
+
+    def write_case_log(self, case_id: str, text: str) -> Path:
+        path = self.work_dir / "logs" / f"case-{case_id}.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+
+CaseRunner = Callable[[Context, Expectation], Observation]
+REGISTRY: dict[str, CaseRunner] = {}
+
+
+def register(*case_ids: str) -> Callable[[CaseRunner], CaseRunner]:
+    def decorate(runner: CaseRunner) -> CaseRunner:
+        for case_id in case_ids:
+            if case_id in REGISTRY:
+                raise RuntimeError(f"case {case_id} registered twice")
+            REGISTRY[case_id] = runner
+        return runner
+
+    return decorate
+
+
+def process_log(result: ProcessResult, stdin: bytes = b"", env_overrides: dict[str, str] | None = None) -> str:
+    lines = [f"$ {subprocess.list2cmdline(result.argv)}"]
+    if env_overrides:
+        lines.append(f"environment: {env_overrides}")
+    if stdin:
+        lines.append(f"stdin: {len(stdin)} bytes, first 200: {stdin[:200]!r}")
+    lines.append(f"result: {describe_exit(result)}; captured {len(result.output)} of {result.output_bytes} bytes")
+    lines.append(result.text)
+    return "\n".join(lines)
+
+
+def judge(expectation: Expectation, observation: Observation) -> Result:
+    if expectation.kind == "assert":
+        observed = observation.outcome
+        blocking = observation.outcome != PASS
+    elif expectation.kind == "characterise":
+        observed = observation.observed or observation.outcome
+        blocking = observation.outcome != PASS
+    else:  # control: the mutation must be detected by the targeted probe
+        observed = observation.observed or observation.outcome
+        blocking = observed != expectation.predicted
+    return Result(
+        case_id=expectation.case_id,
+        kind=expectation.kind,
+        review=expectation.review,
+        spec=expectation.spec,
+        predicted=expectation.predicted,
+        observed=observed,
+        outcome=observation.outcome,
+        prediction_held=observed == expectation.predicted,
+        blocking=blocking or observation.outcome in (INFRA, NOT_IMPLEMENTED),
+        detail=observation.detail,
+    )
+
+
+def evaluate(context: Context, expectation: Expectation) -> Result:
+    runner = REGISTRY.get(expectation.case_id)
+    if runner is None:
+        observation = Observation(NOT_IMPLEMENTED, detail="no runner registered")
+    else:
+        try:
+            observation = runner(context, expectation)
+        except InfraError as error:
+            observation = Observation(INFRA, detail=str(error))
+        except Exception:  # noqa: BLE001 - a broken runner must be reported, not crash the run
+            observation = Observation(INFRA, detail=traceback.format_exc(limit=3).strip())
+    return judge(expectation, observation)
+
+
+def unregistered_predictions(all_expectations: list[Expectation]) -> list[Result]:
+    """Runners without a pre-registered prediction break the evidence-first rule."""
+    known = {expectation.case_id for expectation in all_expectations}
+    return [
+        Result(
+            case_id=case_id,
+            kind="unknown",
+            review="",
+            spec="",
+            predicted="",
+            observed=INFRA,
+            outcome=INFRA,
+            prediction_held=False,
+            blocking=True,
+            detail="runner has no pre-registered prediction in expectations.csv",
+        )
+        for case_id in sorted(set(REGISTRY) - known)
+    ]
+
+
+def escape_cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def write_reports(output: Path, metadata: dict[str, str], results: list[Result]) -> None:
+    (output / "results.json").write_text(
+        json.dumps({"metadata": metadata, "results": [asdict(r) for r in results]}, indent=2),
+        encoding="utf-8",
+    )
+    lines = [
+        f"# Qualification results: {metadata['configuration']} / {metadata['platform']}",
+        "",
+        f"Host: {metadata['host']}. Expected failures are listed as failures; "
+        "'Prediction' shows whether the pre-registered baseline prediction held.",
+        "",
+        "| Case | Kind | Review | Spec | Predicted | Observed | Prediction | Blocking | Detail |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in results:
+        lines.append(
+            f"| {r.case_id} | {r.kind} | {r.review} | {r.spec} | {r.predicted} | {r.observed} | "
+            f"{'held' if r.prediction_held else 'missed'} | {'yes' if r.blocking else 'no'} | "
+            f"{escape_cell(r.detail)} |"
+        )
+    (output / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--configuration", choices=CONFIGURATIONS, required=True)
+    parser.add_argument("--platform", choices=PLATFORMS, required=True)
+    parser.add_argument("--output", type=Path, help="defaults to qualification/out/<configuration>-<platform>")
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="per-case timeout in seconds")
+    parser.add_argument("--case", action="append", dest="cases", help="run only this case (repeatable)")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    output = (args.output or QUALIFICATION_DIR / "out" / f"{args.configuration}-{args.platform}").resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    all_expectations = load_expectations(EXPECTATIONS_PATH)
+    selected = [e for e in all_expectations if e.applies_to(args.configuration)]
+    if args.cases:
+        unknown = set(args.cases) - {e.case_id for e in all_expectations}
+        if unknown:
+            raise SystemExit(f"unknown case(s): {', '.join(sorted(unknown))}")
+        selected = [e for e in selected if e.case_id in args.cases]
+
+    suppress_error_dialogs()
+    toolchain = Toolchain(args.configuration, args.platform, output)
+    context = Context(toolchain, output, args.timeout)
+    try:
+        toolchain.check_target()
+        results = [evaluate(context, expectation) for expectation in selected]
+    except InfraError as error:
+        results = [judge(e, Observation(INFRA, detail=str(error))) for e in selected]
+    results += unregistered_predictions(all_expectations)
+
+    metadata = {
+        "configuration": args.configuration,
+        "platform": args.platform,
+        "host": platform.platform(),
+        "python": platform.python_version(),
+    }
+    write_reports(output, metadata, results)
+    blocking = [r for r in results if r.blocking]
+    missed = [r for r in results if not r.prediction_held]
+    print(f"{len(results)} cases, {len(blocking)} blocking, {len(missed)} predictions missed")
+    for r in results:
+        print(f"  {r.case_id:32} {r.observed:16} predicted {r.predicted:16} {'BLOCKING' if r.blocking else ''}")
+    print(f"reports: {output / 'summary.md'}")
+    return 1 if blocking else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

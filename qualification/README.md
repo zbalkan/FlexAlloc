@@ -1,0 +1,35 @@
+# Baseline qualification
+
+This directory holds the evidence-first qualification suite described in [the roadmap](../docs/QUALIFICATION-ROADMAP.md). It exercises the unchanged allocator header used by the demo, and the unchanged demo, so that every later fix starts from measured behaviour. The suite is intentionally red at baseline and must not be merged into `master`.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `expectations.csv` | Pre-registered prediction for every case, committed before the probes |
+| `run_probes.py` | Builds the probes, runs each case in its own process and classifies the result |
+
+## Outcome classes
+
+| Outcome | Meaning |
+|---|---|
+| `PASS` | The assertion held |
+| `FAIL` | The assertion did not hold |
+| `FAULT` | The process ended through an unhandled exception or `abort()` |
+| `TIMEOUT` | The process did not finish within the timeout and was killed |
+| `INCONCLUSIVE` | The probe could not produce the precondition it needs (for example, a non-base pointer) |
+| `INFRA` | A build or harness step failed; never evidence of an allocator defect |
+| `NOT_IMPLEMENTED` | A prediction exists but no runner has been written yet |
+
+Characterisation cases record an observed token (for example `released` or `retained`) instead of asserting a contract. A run fails when any assertion is not `PASS`, any characterisation cannot be observed, any negative control goes undetected, any runner lacks a pre-registered prediction, or any infrastructure step breaks. The summary shows separately whether each prediction held.
+
+## Running locally
+
+From a Visual Studio 2022 developer shell whose target architecture matches `--platform`:
+
+```
+python qualification/run_probes.py --configuration Debug --platform x64
+python qualification/run_probes.py --configuration Release --platform x86 --case release_align_1mib
+```
+
+Reports go to `qualification/out/<configuration>-<platform>/`: `summary.md`, `results.json`, and per-case and per-build logs under `logs/`.
