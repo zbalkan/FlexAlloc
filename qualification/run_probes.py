@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 #  SPDX-FileCopyrightText: 2026 Zafer Balkan <zafer@zaferbalkan.com>
 #  SPDX-License-Identifier: MIT
-"""Run the FlexAlloc baseline qualification probes and classify every result.
+"""Run the FlexAlloc qualification suite and classify every result.
 
-Every case runs in its own process. Outcomes are compared with the predictions
-pre-registered in expectations.csv. The run fails whenever an assertion is not
-met, an infrastructure step breaks, or a negative control goes undetected;
-expected failures are reported as failures, never as passes.
+Every case runs in its own process. Outcomes are compared with expectations.csv:
+`predicted` is the outcome expected from the current implementation, recorded
+before each change, and `baseline` keeps the prediction made for the original
+code. The run fails whenever an assertion is not met, an infrastructure step
+breaks, or a negative control goes undetected; failures are never reported as
+passes.
 
 Run it from a Visual Studio developer shell whose target architecture matches
 --platform, so that cl.exe and MSBuild.exe are on PATH.
@@ -34,7 +36,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 QUALIFICATION_DIR = REPO_ROOT / "qualification"
 EXPECTATIONS_PATH = QUALIFICATION_DIR / "expectations.csv"
 PROBES_DIR = QUALIFICATION_DIR / "probes"
-DEMO_DIR = REPO_ROOT / "src" / "FlexAlloc.Demo"
+CONTROLS_DIR = QUALIFICATION_DIR / "controls"
+SRC_DIR = REPO_ROOT / "src"
+HEADER_DIR = SRC_DIR  # The single FlexAlloc.h shared by the demo, the tests and the probes.
+DEMO_DIR = SRC_DIR / "FlexAlloc.Demo"
+TESTS_DIR = SRC_DIR / "FlexAlloc.Tests"
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -67,6 +73,7 @@ class Expectation:
     review: str
     spec: str
     configs: str
+    baseline: str
     predicted: str
     phase: str
 
@@ -89,6 +96,7 @@ class Result:
     kind: str
     review: str
     spec: str
+    baseline: str
     predicted: str
     observed: str
     outcome: str
@@ -247,7 +255,7 @@ class Toolchain:
         sources: list[Path],
         *,
         include_dirs: tuple[Path, ...] = (),
-        forced_includes: tuple[Path, ...] = (),
+        defines: tuple[str, ...] = (),
     ) -> BuildResult:
         out_dir = self.work_dir / "build" / name
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -256,7 +264,7 @@ class Toolchain:
             "cl",
             *self.compiler_flags(),
             *(f"/I{path}" for path in include_dirs),
-            *(f"/FI{path}" for path in forced_includes),
+            *(f"/D{define}" for define in defines),
             f"/Fe{exe}",
             f"/Fo{out_dir}{os.sep}",
             *(str(source) for source in sources),
@@ -326,10 +334,8 @@ def register(*case_ids: str) -> Callable[[CaseRunner], CaseRunner]:
     return decorate
 
 
-def process_log(result: ProcessResult, stdin: bytes = b"", env_overrides: dict[str, str] | None = None) -> str:
+def process_log(result: ProcessResult, stdin: bytes = b"") -> str:
     lines = [f"$ {subprocess.list2cmdline(result.argv)}"]
-    if env_overrides:
-        lines.append(f"environment: {env_overrides}")
     if stdin:
         lines.append(f"stdin: {len(stdin)} bytes, first 200: {stdin[:200]!r}")
     lines.append(f"result: {describe_exit(result)}; captured {len(result.output)} of {result.output_bytes} bytes")
@@ -364,30 +370,26 @@ PROBE_CASES = (
 
 
 def build_probe(context: Context) -> BuildResult:
-    """The probe executable, compiled against the demo's unchanged header."""
+    """The probe executable, compiled against src/FlexAlloc.h."""
     return context.build_once(
         "probe",
-        lambda: context.toolchain.compile("probe", [PROBES_DIR / "probe_main.c"], include_dirs=(DEMO_DIR,)),
+        lambda: context.toolchain.compile("probe", [PROBES_DIR / "probe_main.c"], include_dirs=(HEADER_DIR,)),
     )
-
-
-def with_environment(overrides: dict[str, str] | None) -> dict[str, str] | None:
-    return {**os.environ, **overrides} if overrides else None
 
 
 def run_probe_executable(
     context: Context,
     expectation: Expectation,
     build: BuildResult,
-    env_overrides: dict[str, str] | None = None,
     probe_case: str | None = None,
+    stdin: bytes = b"",
 ) -> Observation:
     """Run one probe case; probe_case names a different probe case than the expectation's."""
     if not build.ok:
         raise InfraError(f"probe build failed; see {build.log_path.name}")
     argv = [str(build.exe), probe_case or expectation.case_id]
-    result = run_process(argv, env=with_environment(env_overrides), timeout=context.timeout)
-    context.write_case_log(expectation.case_id, process_log(result, env_overrides=env_overrides))
+    result = run_process(argv, stdin=stdin, timeout=context.timeout)
+    context.write_case_log(expectation.case_id, process_log(result, stdin=stdin))
     lines = result.text.splitlines()
     details = [line[len("DETAIL "):] for line in lines if line.startswith("DETAIL ")]
     observed = next((line[len("OBSERVED "):].strip() for line in lines if line.startswith("OBSERVED ")), None)
@@ -422,7 +424,7 @@ DUPLICATE_SYMBOL_PATTERN = re.compile(r'LNK2005: (?:"([^"]+)"|(\S+))')
 @register(*MULTI_TU_SOURCES)
 def multi_tu_case(context: Context, expectation: Expectation) -> Observation:
     sources = [PROBES_DIR / name for name in MULTI_TU_SOURCES[expectation.case_id]]
-    build = context.toolchain.compile(expectation.case_id, sources, include_dirs=(DEMO_DIR,))
+    build = context.toolchain.compile(expectation.case_id, sources, include_dirs=(HEADER_DIR,))
     if not build.ok:
         duplicates = sorted({quoted or bare for quoted, bare in DUPLICATE_SYMBOL_PATTERN.findall(build.log)})
         if not duplicates:
@@ -452,12 +454,15 @@ def last_array_size(output: str) -> int | None:
     return int(sizes[-1]) if sizes else None
 
 
-def expect_array(size: int, elements: str | None = None) -> DemoCheck:
-    """D01: after the input, the printed array has this size (and these elements)."""
+def expect_array(size: int, elements: str | None = None, prints: int | None = None) -> DemoCheck:
+    """D01: after the input, the printed array has this size (and these elements, and print count)."""
 
     def check(output: str, returncode: int) -> str:
         if returncode != 0:
             return f"exit {returncode}"
+        printed_count = len(ARRAY_SIZE_PATTERN.findall(output))
+        if prints is not None and printed_count != prints:
+            return f"array printed {printed_count} times; expected {prints}"
         printed = last_array_size(output)
         if printed != size:
             return f"array size {printed} after the input; expected {size}"
@@ -486,6 +491,13 @@ DEMO_CASES = {
     "demo_add_trailing": DemoCase(b"add 5 junk\nprint\nexit\n", expect_array(0)),
     "demo_add_out_of_range": DemoCase(b"add 2147483648\nprint\nexit\n", expect_array(0)),
     "demo_long_line": DemoCase(LONG_LINE + b"print\nexit\n", expect_array(0)),
+    "demo_add_limits": DemoCase(
+        b"add -2147483648\nadd +2147483647\nprint\nexit\n", expect_array(2, "-2147483648 2147483647")
+    ),
+    "demo_add_binary": DemoCase(b"add 1\x00extra\nprint\nexit\n", expect_array(0)),
+    "demo_add_suffix": DemoCase(b"add 3x\nprint\nexit\n", expect_array(0)),
+    "demo_print_extra": DemoCase(b"print abc\nprint\nexit\n", expect_array(0, prints=1)),
+    "demo_exit_extra": DemoCase(b"exit abc\nadd 1\nprint\nexit\n", expect_array(1, "1")),
     "demo_eof": DemoCase(b"add 1\n", expect_clean_exit, timeout=5.0),
 }
 
@@ -495,24 +507,11 @@ def build_demo(context: Context) -> BuildResult:
     return context.build_once("demo", lambda: context.toolchain.msbuild("demo", DEMO_PROJECT))
 
 
-def run_demo(
-    context: Context,
-    expectation: Expectation,
-    build: BuildResult,
-    demo_case: DemoCase,
-    env_overrides: dict[str, str] | None = None,
-) -> Observation:
+def run_demo(context: Context, expectation: Expectation, build: BuildResult, demo_case: DemoCase) -> Observation:
     if not build.ok:
         raise InfraError(f"demo build failed; see {build.log_path.name}")
-    result = run_process(
-        [str(build.exe)],
-        stdin=demo_case.stdin,
-        env=with_environment(env_overrides),
-        timeout=demo_case.timeout or context.timeout,
-    )
-    context.write_case_log(
-        expectation.case_id, process_log(result, stdin=demo_case.stdin, env_overrides=env_overrides)
-    )
+    result = run_process([str(build.exe)], stdin=demo_case.stdin, timeout=demo_case.timeout or context.timeout)
+    context.write_case_log(expectation.case_id, process_log(result, stdin=demo_case.stdin))
     if result.timed_out:
         return Observation(TIMEOUT, detail=describe_exit(result))
     if is_abnormal_exit(result.returncode):
@@ -526,146 +525,107 @@ def demo_case_runner(context: Context, expectation: Expectation) -> Observation:
     return run_demo(context, expectation, build_demo(context), DEMO_CASES[expectation.case_id])
 
 
-FAULT_SHIM = PROBES_DIR / "fault_shim.h"
-FAIL_AT_VARIABLE = "FLEXALLOC_FAIL_VIRTUALALLOC_AT"
-
-
-def build_fault_probe(context: Context) -> BuildResult:
-    """The probe with every VirtualAlloc call routed through the fault shim."""
-    return context.build_once(
-        "probe_fault",
-        lambda: context.toolchain.compile(
-            "probe_fault",
-            [PROBES_DIR / "probe_main.c"],
-            include_dirs=(DEMO_DIR,),
-            forced_includes=(FAULT_SHIM,),
-        ),
-    )
-
-
-def build_fault_demo(context: Context) -> BuildResult:
-    """The unchanged demo source with the fault shim forced in; compiled with cl, not MSBuild."""
-    return context.build_once(
-        "demo_fault",
-        lambda: context.toolchain.compile("demo_fault", [DEMO_DIR / "main.c"], forced_includes=(FAULT_SHIM,)),
-    )
-
-
-@register("alloc_failure")
-def alloc_failure(context: Context, expectation: Expectation) -> Observation:
-    return run_probe_executable(context, expectation, build_fault_probe(context), {FAIL_AT_VARIABLE: "1"})
-
-
-def expect_rejected_or_terminated(output: str, returncode: int) -> str:
-    """D02 after a failed initial allocation: exit with an error, or reject the add."""
-    if returncode != 0:
-        return ""
-    printed = last_array_size(output)
-    return "" if printed == 0 else f"array size {printed} without a backing allocation"
-
-
-# The demo grows in place up to one page (1024 ints) without calling VirtualAlloc,
-# so the 1025th add is the first that needs the second VirtualAlloc call.
-RESIZE_FAILURE_ELEMENTS = 1025
-
-
-def expect_resize_rejected(output: str, returncode: int) -> str:
-    """D02 after a failed resize: the add is rejected and the array keeps its elements."""
-    reason = expect_array(RESIZE_FAILURE_ELEMENTS - 1)(output, returncode)
-    if reason:
-        return reason
-    if f"Failed to add element {RESIZE_FAILURE_ELEMENTS - 1}" not in output:
-        return "failed add not reported"
-    return ""
-
-
-FAULT_DEMO_CASES = {
-    "demo_initial_failure": ("1", DemoCase(b"add 1\nprint\nexit\n", expect_rejected_or_terminated)),
-    "demo_resize_failure": (
-        "2",
-        DemoCase(
-            b"".join(f"add {i}\n".encode() for i in range(RESIZE_FAILURE_ELEMENTS)) + b"print\nexit\n",
-            expect_resize_rejected,
-        ),
-    ),
+# probes/faults.c compiles the demo into its own translation unit and intercepts
+# VirtualAlloc and GetProcAddress in process, so each case fails exactly the
+# operation it names. Case ids map to the probe's own case names.
+FAULT_CASES = {
+    "alloc_failure": "alloc-failure",
+    "alloc_commit_cleanup": "cleanup",
+    "expand_commit_atomic": "atomic",
+    "alloc2_unavailable": "no-export",
+    "demo_initial_failure": "initial",
+    "demo_resize_failure": "resize",
+    "demo_resize_move": "move",
+    "demo_capacity_overflow": "multiply",
+    "demo_doubling_overflow": "double",
+    "demo_committed_capacity": "demo-capacity",
 }
+# The baseline demo reads on after a failed initial allocation, so give it input to act on.
+FAULT_STDIN = {"demo_initial_failure": b"add 1\nprint\nexit\n"}
 
 
-@register(*FAULT_DEMO_CASES)
-def fault_demo_case(context: Context, expectation: Expectation) -> Observation:
-    fail_at, demo_case = FAULT_DEMO_CASES[expectation.case_id]
-    return run_demo(context, expectation, build_fault_demo(context), demo_case, {FAIL_AT_VARIABLE: fail_at})
+def build_faults(context: Context) -> BuildResult:
+    return context.build_once("faults", lambda: context.toolchain.compile("faults", [PROBES_DIR / "faults.c"]))
+
+
+@register(*FAULT_CASES)
+def fault_case(context: Context, expectation: Expectation) -> Observation:
+    return run_probe_executable(
+        context,
+        expectation,
+        build_faults(context),
+        probe_case=FAULT_CASES[expectation.case_id],
+        stdin=FAULT_STDIN.get(expectation.case_id, b""),
+    )
+
+
+@register("virtualalloc2_export")
+def virtualalloc2_export(context: Context, expectation: Expectation) -> Observation:
+    """A10/Q06: whether this host's KernelBase exports VirtualAlloc2."""
+    build = context.build_once("compat", lambda: context.toolchain.compile("compat", [PROBES_DIR / "compat.c"]))
+    if not build.ok:
+        raise InfraError(f"compat build failed; see {build.log_path.name}")
+    result = run_process([str(build.exe)], timeout=context.timeout)
+    context.write_case_log(expectation.case_id, process_log(result))
+    if result.timed_out:
+        return Observation(TIMEOUT, detail=describe_exit(result))
+    if is_abnormal_exit(result.returncode):
+        return Observation(FAULT, detail=describe_exit(result))
+    observed = {0: "present", 2: "absent"}.get(result.returncode)
+    if observed is None:
+        raise InfraError(f"KernelBase query failed: {describe_exit(result)}")
+    return Observation(PASS, observed, detail=result.text.strip())
 
 
 @dataclass(frozen=True)
-class Mutation:
-    """A deliberate defect in a copy of the demo's header, and the probe that must catch it."""
+class Control:
+    """A defect injected at the API boundary by controls/FlexAlloc.h, and the probe that must catch it."""
 
     target_case: str
-    anchor: str
-    replacement: str
+    selector: int
 
 
-# Each target passes against the unchanged header and must fail against its mutant.
+# Each target passes against src/FlexAlloc.h and must fail against its control.
 CONTROLS = {
-    "control_no_release": Mutation(
-        "release_default",
-        "VirtualFree(block.ptr, 0, MEM_RELEASE);",
-        "(void)0; /* control: release dropped */",
-    ),
-    "control_expand_never": Mutation(
-        "expand_within_page",
-        "return 1;",
-        "return 0; /* control: growth always refused */",
-    ),
-    "control_dirty_allocation": Mutation(
-        "alloc_basic",
-        "result.size = size;",
-        "result.size = size; /* control: non-zero initial bytes */ "
-        "{ unsigned char* dirty = (unsigned char*)result.ptr; "
-        "for (size_t i = 0; i < size; ++i) { dirty[i] = 0xCD; } }",
-    ),
+    "control_no_release": Control("release_default", 1),
+    "control_expand_never": Control("expand_within_page", 2),
+    "control_dirty_allocation": Control("alloc_basic", 3),
 }
-
-
-def build_mutant(context: Context, control_id: str, mutation: Mutation) -> BuildResult:
-    header = (DEMO_DIR / "FlexAlloc.h").read_text(encoding="utf-8")
-    occurrences = header.count(mutation.anchor)
-    if occurrences != 1:
-        raise InfraError(f"mutation anchor {mutation.anchor!r} found {occurrences} times; expected once")
-    mutant_dir = context.work_dir / "mutants" / control_id
-    mutant_dir.mkdir(parents=True, exist_ok=True)
-    (mutant_dir / "FlexAlloc.h").write_text(header.replace(mutation.anchor, mutation.replacement), encoding="utf-8")
-    return context.build_once(
-        control_id,
-        lambda: context.toolchain.compile(control_id, [PROBES_DIR / "probe_main.c"], include_dirs=(mutant_dir,)),
-    )
 
 
 @register(*CONTROLS)
 def negative_control(context: Context, expectation: Expectation) -> Observation:
-    mutation = CONTROLS[expectation.case_id]
-    build = build_mutant(context, expectation.case_id, mutation)
-    target = run_probe_executable(context, expectation, build, probe_case=mutation.target_case)
-    detail = f"{mutation.target_case} under the mutation: {target.outcome}"
+    control = CONTROLS[expectation.case_id]
+    build = context.build_once(
+        expectation.case_id,
+        lambda: context.toolchain.compile(
+            expectation.case_id,
+            [PROBES_DIR / "probe_main.c"],
+            include_dirs=(CONTROLS_DIR,),
+            defines=(f"FLEXALLOC_CONTROL={control.selector}",),
+        ),
+    )
+    target = run_probe_executable(context, expectation, build, probe_case=control.target_case)
+    detail = f"{control.target_case} under the control: {target.outcome}"
     if target.detail:
         detail += f"; {target.detail}"
     return Observation(target.outcome, target.outcome, detail)
 
 
-TESTS_DIR = REPO_ROOT / "src" / "FlexAlloc.Tests"
 MSBUILD_NAMESPACE = {"msb": "http://schemas.microsoft.com/developer/msbuild/2003"}
 
 
 @register("header_identity")
 def header_identity(context: Context, expectation: Expectation) -> Observation:
-    """T4: the demo and the tests compile separate copies of the header."""
-    copies = (DEMO_DIR / "FlexAlloc.h", TESTS_DIR / "FlexAlloc.h")
-    missing = [str(path.relative_to(REPO_ROOT)) for path in copies if not path.is_file()]
-    if missing:
-        raise InfraError(f"header copy missing: {', '.join(missing)}")
-    identical = copies[0].read_bytes() == copies[1].read_bytes()
-    return Observation(PASS, "identical" if identical else "different")
+    """T4: how many copies of the header the demo and the tests compile, and whether they agree."""
+    copies = sorted(SRC_DIR.rglob("FlexAlloc.h"))
+    if not copies:
+        raise InfraError("no FlexAlloc.h under src")
+    names = ", ".join(str(path.relative_to(REPO_ROOT)) for path in copies)
+    if len(copies) == 1:
+        return Observation(PASS, "single", detail=names)
+    identical = len({path.read_bytes() for path in copies}) == 1
+    return Observation(PASS, "identical" if identical else "different", detail=names)
 
 
 @register("tests_header_reference")
@@ -715,6 +675,7 @@ def judge(expectation: Expectation, observation: Observation) -> Result:
         kind=expectation.kind,
         review=expectation.review,
         spec=expectation.spec,
+        baseline=expectation.baseline,
         predicted=expectation.predicted,
         observed=observed,
         outcome=observation.outcome,
@@ -747,6 +708,7 @@ def unregistered_predictions(all_expectations: list[Expectation]) -> list[Result
             kind="unknown",
             review="",
             spec="",
+            baseline="",
             predicted="",
             observed=INFRA,
             outcome=INFRA,
@@ -770,15 +732,15 @@ def write_reports(output: Path, metadata: dict[str, str], results: list[Result])
     lines = [
         f"# Qualification results: {metadata['configuration']} / {metadata['platform']}",
         "",
-        f"Host: {metadata['host']}. Expected failures are listed as failures; "
-        "'Prediction' shows whether the pre-registered baseline prediction held.",
+        f"Host: {metadata['host']}. Failures are listed as failures; 'Prediction' shows whether "
+        "the recorded prediction for the current code held. 'Baseline' is the original prediction.",
         "",
-        "| Case | Kind | Review | Spec | Predicted | Observed | Prediction | Blocking | Detail |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Case | Kind | Review | Spec | Baseline | Predicted | Observed | Prediction | Blocking | Detail |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in results:
         lines.append(
-            f"| {r.case_id} | {r.kind} | {r.review} | {r.spec} | {r.predicted} | {r.observed} | "
+            f"| {r.case_id} | {r.kind} | {r.review} | {r.spec} | {r.baseline} | {r.predicted} | {r.observed} | "
             f"{'held' if r.prediction_held else 'missed'} | {'yes' if r.blocking else 'no'} | "
             f"{escape_cell(r.detail)} |"
         )

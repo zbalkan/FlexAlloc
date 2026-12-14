@@ -1,25 +1,28 @@
-# Baseline qualification
+# Allocator qualification
 
-This directory holds the evidence-first qualification suite described in [the roadmap](../docs/QUALIFICATION-ROADMAP.md). It exercises the unchanged allocator header used by the demo, and the unchanged demo, so that every later fix starts from measured behaviour. The suite is intentionally red at baseline and must not be merged into `master`.
+This directory holds the qualification suite described in [the roadmap](../docs/QUALIFICATION-ROADMAP.md). It started as an evidence-first baseline suite run against the original code; the baseline phase is closed, and the suite now asserts the contracts of `src/FlexAlloc.h` and the demo on every push. `expectations.csv` keeps two predictions per case: `baseline`, made for the original code before any probe existed, and `predicted`, the expectation for the current code, updated in the same change that alters behaviour. The Q02 and Q03 Windows runs in [the results](../docs/QUALIFICATION-RESULTS.md) used an earlier harness (`run.py`, retired); its cases live on here under the IDs listed there.
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
-| `expectations.csv` | Pre-registered prediction for every case, committed before the probes |
+| `expectations.csv` | Baseline and current prediction for every case |
 | `run_probes.py` | Builds the probes, runs each case in its own process and classifies the result |
-| `probes/probe_main.c` | Allocator probes; includes the demo's `FlexAlloc.h` first and unchanged, and runs one case per invocation |
+| `probes/probe_main.c` | Allocator probes; includes `src/FlexAlloc.h` first and unchanged, and runs one case per invocation |
 | `probes/tu_*.c`, `probes/tu_*.cpp` | Translation-unit pairs for the A08 link probes: two C files, two C++ files, and one of each |
+| `probes/faults.c` | Fault probes; compiles the demo into its own translation unit and intercepts `VirtualAlloc` and `GetProcAddress` |
+| `probes/compat.c` | Reports whether this host's KernelBase exports `VirtualAlloc2`; also runnable by hand on candidate systems |
+| `controls/FlexAlloc.h` | Negative-control wrapper that injects one defect around the real header |
 
-The demo cases build `src/FlexAlloc.Demo/FlexAlloc.Demo.vcxproj` unchanged with MSBuild, feed each one a scripted input on stdin, and judge it by the last `Array size` line it prints. A command the D01 grammar rejects must leave the array empty. The EOF case gets a five-second timeout; the harness keeps only the first MiB of output, because the baseline demo prints its prompt without end after EOF.
+The demo cases build `src/FlexAlloc.Demo/FlexAlloc.Demo.vcxproj` unchanged with MSBuild, feed each one a scripted input on stdin, and judge it by the last `Array size` line it prints. A command the D01 grammar rejects must leave the array empty, and a rejected `print` must not print. The EOF case gets a five-second timeout; the harness keeps only the first MiB of output, because the original demo printed its prompt without end after EOF.
 
-Fault injection uses `probes/fault_shim.h`, forced into a separate build with `/FI`. It routes every `VirtualAlloc` call in the compiled sources through a wrapper that fails the Nth call when `FLEXALLOC_FAIL_VIRTUALALLOC_AT=N`; the CRT and Windows are unaffected, and no source file changes. The injected cases are an allocation failure in the probe, a failed initial allocation in the demo, and a failed resize on the demo's 1025th element, the first growth beyond one page. The injected demo is compiled with `cl` rather than MSBuild, so its compiler options follow the harness, not the project file.
+Fault injection uses `probes/faults.c`. It compiles the demo's `main.c` into its own translation unit, renaming `main`, and routes `VirtualAlloc` and `GetProcAddress` through in-process switches: reject every call, reject only commits, or hide `VirtualAlloc2`. Each case fails exactly the operation it names, so the cases do not depend on how many calls an implementation makes. The cases cover allocation failure, commit-failure cleanup, failed-growth atomicity, a missing `VirtualAlloc2` export, the demo's initial allocation failure, failed and successful resizes, element-count and doubling overflow, and the demo's use of committed capacity. Production sources are unchanged.
 
-Negative controls show that the probes detect the defects they guard against. Each control copies the demo's header, replaces one anchor that must occur exactly once (dropping the `VirtualFree` in `deallocate`, refusing all growth in `try_expand`, or filling new allocations with `0xCD`), builds the unchanged probes against the copy, and runs one probe that passes against the original header. The control holds when that probe fails.
+Negative controls show that the probes detect the defects they guard against. `controls/FlexAlloc.h` includes the real header with its entry points renamed and exposes the API again with one defect selected by `FLEXALLOC_CONTROL`: `deallocate` releases nothing, `try_expand` refuses all growth, or new blocks are filled with `0xCD`. Each control builds the unchanged probes against the wrapper and runs one probe that passes against the real header; the control holds when that probe fails. Because the defect sits at the API boundary, the controls follow any implementation of the header.
 
-Source and build characterisations record facts that later gates change: whether the demo and test copies of `FlexAlloc.h` are byte-identical, whether every `ClInclude` in the tests project exists, and whether the demo's own MSBuild log contains C4996 and, per configuration, LNK4075.
+Source and build characterisations record facts that the gates changed: how many copies of `FlexAlloc.h` exist under `src` and whether they agree, whether every `ClInclude` in the tests project exists, whether the demo's own MSBuild log contains C4996 and, per configuration, LNK4075, and whether the host exports `VirtualAlloc2`.
 
-The allocator probes use `VirtualQuery` as their oracle rather than the allocator's own bookkeeping: release is checked by the reservation's state after `deallocate`, capacity by the committed region, and growth limits by the reservation's extent. The large-alignment release probes hold up to 64 blocks so that successive reservations land at new addresses; at baseline a pointer that is not its reservation's base appears within a few attempts, and every held reservation must be free after `deallocate`.
+The allocator probes use `VirtualQuery` as their oracle rather than the allocator's own bookkeeping: release is checked by the reservation's state after `deallocate`, capacity by the committed region, and growth limits by the reservation's extent. The large-alignment release probes hold up to 64 blocks so that successive reservations land at new addresses; with the original code a pointer that was not its reservation's base appeared on the first attempt, and every held reservation must be free after `deallocate`.
 
 ## Outcome classes
 
@@ -37,7 +40,7 @@ Characterisation cases record an observed token (for example `released` or `reta
 
 ## Continuous integration
 
-`.github/workflows/qualification.yml` runs the suite on `windows-2022` for Debug and Release on x86 and x64, on pushes to `test/allocator-contract-qualification` and on manual dispatch. Each job enters a Visual Studio developer shell for its target architecture, writes `summary.md` to the job summary, and uploads `summary.md`, `results.json` and the logs as an artifact, also when the job fails. The jobs are red at baseline by design. The existing `windows-tests.yml` workflow is unchanged and stays independent.
+`.github/workflows/qualification.yml` runs the suite on `windows-2022` for Debug and Release on x86 and x64, on every push and pull request and on manual dispatch. Each job enters a Visual Studio developer shell for its target architecture, writes `summary.md` to the job summary, and uploads `summary.md`, `results.json` and the logs as an artifact, also when the job fails. `windows-tests.yml` runs the native unit tests alongside it.
 
 ## Running locally
 

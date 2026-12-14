@@ -1,7 +1,11 @@
 name: Allocator qualification
+
+# Contract and regression suite for the allocator and the demo
+# (docs/QUALIFICATION-ROADMAP.md). Every unmet assertion fails its job.
+# Runs alongside the Windows native tests workflow.
 on:
   push:
-    branches: ['test/allocator-contract-qualification', 'qualify/**']
+  pull_request:
   workflow_dispatch:
 
 permissions:
