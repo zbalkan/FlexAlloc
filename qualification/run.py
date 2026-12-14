@@ -17,7 +17,7 @@ if os.getenv("VSCMD_ARG_TGT_ARCH") != arch:
     sys.exit("Wrong VS developer prompt architecture")
 flags = (["/MDd", "/Od", "/D_DEBUG", "/RTC1"] if config == "Debug"
          else ["/MD", "/O2", "/DNDEBUG"])
-cl = ["cl", "/nologo", "/W3", *flags, f"/I{SRC / 'FlexAlloc.Demo'}"]
+cl = ["cl", "/nologo", "/W3", *flags, f"/I{SRC}"]
 summary = OUT / "results.txt"
 summary.write_text("")
 errors = []
