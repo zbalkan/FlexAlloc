@@ -8,6 +8,9 @@ This directory holds the evidence-first qualification suite described in [the ro
 |---|---|
 | `expectations.csv` | Pre-registered prediction for every case, committed before the probes |
 | `run_probes.py` | Builds the probes, runs each case in its own process and classifies the result |
+| `probes/probe_main.c` | Allocator probes; includes the demo's `FlexAlloc.h` first and unchanged, and runs one case per invocation |
+
+The allocator probes use `VirtualQuery` as their oracle rather than the allocator's own bookkeeping: release is checked by the reservation's state after `deallocate`, capacity by the committed region, and growth limits by the reservation's extent. The large-alignment release probes hold up to 64 blocks so that successive reservations land at new addresses; at baseline a pointer that is not its reservation's base appears within a few attempts, and every held reservation must be free after `deallocate`.
 
 ## Outcome classes
 
