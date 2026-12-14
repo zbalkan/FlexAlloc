@@ -7,6 +7,8 @@
 #include <windows.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <assert.h>
+#include <string.h>
 
 typedef struct {
     void* ptr;
@@ -20,53 +22,62 @@ static inline size_t getSystemPageSize(void) {
     return sysInfo.dwPageSize;
 }
 
-/// Allocate memory with given size and alignment.
-/// On success, returns a memory_block with a valid pointer and actual size.
-/// On failure, returns a memory_block with ptr == NULL and size == 0.
+/* The page size and allocation granularity are powers of two on Windows. */
+static inline size_t flex_round_up(size_t size, size_t unit) {
+    size_t mask = unit - 1;
+    return size > SIZE_MAX - mask ? 0 : (size + mask) & ~mask;
+}
+
+static inline void *flex_reserve(size_t bytes, size_t alignment, size_t granularity) {
+    if (alignment <= granularity)
+        return VirtualAlloc(NULL, bytes, MEM_RESERVE, PAGE_READWRITE);
+
+    typedef PVOID (WINAPI *alloc2_fn)(HANDLE, PVOID, SIZE_T, ULONG, ULONG,
+                                      PMEM_EXTENDED_PARAMETER, ULONG);
+    HMODULE module = GetModuleHandleW(L"KernelBase.dll");
+    FARPROC address = module ? GetProcAddress(module, "VirtualAlloc2") : NULL;
+    if (!address) return NULL;
+    alloc2_fn reserve;
+    /* Use the SDK signature and Windows function pointer representation. */
+    memcpy(&reserve, &address, sizeof(reserve));
+    MEM_ADDRESS_REQUIREMENTS requirements = { 0 };
+    MEM_EXTENDED_PARAMETER parameter = { 0 };
+    requirements.Alignment = alignment;
+    parameter.Type = MemExtendedParameterAddressRequirements;
+    parameter.Pointer = &requirements;
+    return reserve(GetCurrentProcess(), NULL, bytes, MEM_RESERVE,
+                   PAGE_READWRITE, &parameter, 1);
+}
+
+static inline void flex_release(void *base) {
+    BOOL released = VirtualFree(base, 0, MEM_RELEASE);
+    assert(released);
+    (void)released;
+}
+
 static inline memory_block allocate(size_t size, size_t alignment) {
     memory_block result = { NULL, 0 };
+    if (!size || !alignment || (alignment & (alignment - 1))) return result;
 
-    // Ensure alignment is a power of two
-    if ((alignment & (alignment - 1)) != 0) {
+    SYSTEM_INFO sys;
+    GetSystemInfo(&sys);
+    size_t reserved = flex_round_up(size, sys.dwAllocationGranularity);
+    if (!reserved) return result;
+    void *base = flex_reserve(reserved, alignment, sys.dwAllocationGranularity);
+    if (!base) return result;
+    if (!VirtualAlloc(base, size, MEM_COMMIT, PAGE_READWRITE)) {
+        flex_release(base);
         return result;
     }
-
-    size_t pageSize = getSystemPageSize();
-    if (alignment <= pageSize) {
-        result.ptr = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        if (result.ptr != NULL) {
-            result.size = size;
-        }
-    }
-    else {
-        // For larger alignments, allocate extra memory and align manually
-        size_t totalSize = size + alignment;
-        void* rawPtr = VirtualAlloc(NULL, totalSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        if (rawPtr != NULL) {
-            uintptr_t alignedPtr = ((uintptr_t)rawPtr + alignment - 1) & ~(alignment - 1);
-            result.ptr = (void*)alignedPtr;
-            result.size = totalSize - (alignedPtr - (uintptr_t)rawPtr);
-        }
-    }
-
+    result.ptr = base;
+    result.size = size;
     return result;
 }
 
-/// Deallocate the memory block with the given alignment.
+/// Release the entire reservation, independent of the recorded capacity.
 static inline void deallocate(memory_block block, size_t alignment) {
-    // Ensure alignment is a power of two
-    if ((alignment & (alignment - 1)) != 0 || block.ptr == NULL) {
-        return;
-    }
-
-    size_t pageSize = getSystemPageSize();
-    if (alignment <= pageSize) {
-        VirtualFree(block.ptr, 0, MEM_RELEASE);
-    }
-    else {
-        // Handle larger alignments, if allocated with custom methods
-        VirtualFree((void*)((uintptr_t)block.ptr & ~(pageSize - 1)), 0, MEM_RELEASE);
-    }
+    (void)alignment;
+    if (block.ptr) flex_release(block.ptr);
 }
 
 /// Attempt to expand the memory block in-place to the new size.
