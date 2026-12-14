@@ -1,0 +1,66 @@
+name: Windows native tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.configuration }} / ${{ matrix.platform }}
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
+        platform: [x86, x64]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Locate Visual Studio tools
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual Studio 2022 with MSVC not found.' }
+          $msbuild = Join-Path $vs 'MSBuild\Current\Bin\MSBuild.exe'
+          $vstest = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\TestWindow\vstest.console.exe'
+          foreach ($tool in @($msbuild, $vstest)) {
+            if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) { throw "Missing tool: $tool" }
+          }
+          "MSBUILD_EXE=$msbuild" >> $env:GITHUB_ENV
+          "VSTEST_EXE=$vstest" >> $env:GITHUB_ENV
+
+      - name: Build solution
+        shell: pwsh
+        run: |
+          & $env:MSBUILD_EXE src/FlexAlloc.sln /m /t:Build /p:Configuration=${{ matrix.configuration }} /p:Platform=${{ matrix.platform }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run native C++ unit tests
+        shell: pwsh
+        run: |
+          $dlls = @(Get-ChildItem -Path src -Recurse -File -Filter FlexAlloc.Tests.dll)
+          if ($dlls.Count -ne 1) { throw "Expected one test DLL, found $($dlls.Count)." }
+          $settings = Join-Path $env:RUNNER_TEMP 'native.runsettings'
+          '<RunSettings><RunConfiguration><TreatNoTestsAsError>true</TreatNoTestsAsError></RunConfiguration></RunSettings>' | Set-Content -LiteralPath $settings -Encoding utf8
+          $results = Join-Path $env:GITHUB_WORKSPACE 'TestResults'
+          New-Item -ItemType Directory -Force -Path $results | Out-Null
+          & $env:VSTEST_EXE $dlls[0].FullName '/Platform:${{ matrix.platform }}' "/Settings:$settings" "/ResultsDirectory:$results" '/Logger:trx;LogFileName=results.trx'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.configuration }}-${{ matrix.platform }}
+          path: TestResults/*.trx
+          if-no-files-found: warn
