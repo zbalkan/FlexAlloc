@@ -605,6 +605,31 @@ def virtualalloc2_export(context: Context, expectation: Expectation) -> Observat
     return Observation(PASS, observed, detail=result.text.strip())
 
 
+# probes/measure.c (Q15): measurements rather than contracts. Footprint parity with the
+# baseline's reservation is asserted; growth rates and reservation adjacency are recorded.
+MEASURE_CASES = {
+    "measure_footprint_parity": "footprint-parity",
+    "measure_growth_flexalloc": "growth-flexalloc",
+    "measure_growth_expand": "growth-expand",
+    "measure_growth_heaprealloc": "growth-heaprealloc",
+    "measure_adjacency": "adjacency",
+}
+
+
+def build_measure(context: Context) -> BuildResult:
+    return context.build_once(
+        "measure",
+        lambda: context.toolchain.compile("measure", [PROBES_DIR / "measure.c"], include_dirs=(HEADER_DIR,)),
+    )
+
+
+@register(*MEASURE_CASES)
+def measure_case(context: Context, expectation: Expectation) -> Observation:
+    return run_probe_executable(
+        context, expectation, build_measure(context), probe_case=MEASURE_CASES[expectation.case_id]
+    )
+
+
 @dataclass(frozen=True)
 class Control:
     """A defect injected at the API boundary by controls/FlexAlloc.h, and the probe that must catch it."""
