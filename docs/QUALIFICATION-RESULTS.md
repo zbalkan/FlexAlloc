@@ -161,3 +161,31 @@ in an ASan `access-violation` report, as predicted. Both reports come from the
 page fault: the first address was one page past the block's base, in its
 reserved remainder, and the second was the released base. FlexAlloc runs under
 ASan without false positives and claims no allocator-aware checking (B02).
+
+## Q15 measurements
+
+At `168092c` the qualification run passed all 71 cases in all four jobs with
+every prediction held, using `cl` 19.44.35230, and the native tests passed 3
+of 3 in each configuration. Debug and Release gave the same figures on each
+platform:
+
+| Measurement | x86 | x64 |
+|---|---|---|
+| Footprint parity, 8 sizes by 4 alignments | Held | Held |
+| `try_expand` in place, doubling 4 KiB to 16 MiB | 4/12 | 4/12 |
+| `_expand` in place, same sequence | 3/12 | 2/12 |
+| `HeapReAlloc` in place only, same sequence | 3/12 | 2/12 |
+| Fully committed blocks with a mapped neighbour | 255/256 | 255/256 |
+
+A FlexAlloc block makes no more address space unusable than the baseline's
+reservation did, which confirms the parity that A07 argued. `try_expand` grew
+in place at every step inside the first 64 KiB granule and at none after a
+move, because a moved block's reservation is exactly its size. On the same
+sequence the heap grew in place less often, and `_expand` and `HeapReAlloc`
+returned the same counts.
+
+Nearly every fully committed block ended where another mapping started, so an
+overrun past such a block writes into its neighbour instead of faulting. B02's
+warning therefore describes the usual case: an overrun faults only while
+reserved, uncommitted pages follow the block, as Q14 showed, and FlexAlloc
+makes no trapping guarantee.
