@@ -86,5 +86,50 @@ Cases without a retired counterpart: zero_size_large_alignment,
 huge_size_small_alignment, multi_tu_mixed, alloc_failure, the three
 negative controls, header_identity, tests_header_reference and the build
 diagnostics. `qualification/expectations.csv` records each case's baseline
-prediction and its expectation for the current code. Windows runs of Q04-Q12
-and of the consolidated suite are still to be recorded here.
+prediction and its expectation for the current code. The Windows runs of the
+consolidated suite follow.
+
+## Q04-Q12 on Windows
+
+At `1939016`, [qualification run
+49555617687](https://github.com/zbalkan/FlexAlloc/actions/runs/49555617687)
+passed all 61 cases in all four jobs, and every prediction held. It ran on
+Windows Server 2022 build 20348 with `cl` 19.44.35230. [Native tests run
+49555617820](https://github.com/zbalkan/FlexAlloc/actions/runs/49555617820)
+passed 3 of 3 tests in each configuration, so the demo and the tests build
+with `/W4 /WX` (B01). [Run
+49390927703](https://github.com/zbalkan/FlexAlloc/actions/runs/49390927703) at
+`9f9c930` gave the same contract results, and only a Q13 probe blocked there.
+
+## Q13 static analysis
+
+The gate expected C6386 for `memset(b.ptr, 0, b.size + 1)` and no warning
+after `try_expand`. Four runs settled it, each with the same result in all
+four jobs:
+
+| Commit | Observation |
+|---|---|
+| `c8a7e80` | `overrun.c`, which writes a symbolic `size + 1` bytes, raised no warning |
+| `63ac25f` | Every probe stayed silent, including `sal_control.c`, which uses no FlexAlloc code |
+| [`9f9c930`](https://github.com/zbalkan/FlexAlloc/actions/runs/49390927703) | The setup controls raised C6011 and C6386, and `sal_control.c` raised C6386 once its size was pinned; no `memory_block` probe warned |
+| [`1939016`](https://github.com/zbalkan/FlexAlloc/actions/runs/49555617687) | Every analysis prediction held, including `silent` for the four block probes |
+
+The early silence came from the probes: the analyser does not flag a write of
+a symbolic `size + 1` bytes, which can wrap to zero, so the later probes pin
+the size with a branch. With sizes pinned, the parameter annotation in
+`sal_control.c` raised C6386. The `_Field_size_bytes_(size)` annotation on
+`memory_block` raised nothing for a block parameter, a struct with its size
+field first, a block returned by `allocate`, or 8192 bytes written into a
+4096-byte block.
+
+At `9f9c930` the recorded predictions were `PASS` for
+`analyze_overrun_parameter` and `warned` for `analyze_overrun_ordered` and
+`analyze_growth_unchecked`, and all three missed. `7dbc63c` turned the four
+block probes into characterisations predicted `silent`, so an analyser that
+starts to apply the annotation surfaces as a missed prediction without failing
+a job. The header raised no analysis warning in any run, and
+`analyze_header_warnings` now asserts that.
+
+Under B02, FlexAlloc claims no static bounds checking through a block for `cl`
+19.44.35230. The annotation stays in `src/FlexAlloc.h` as documentation of the
+contract, and `growth.c` shows that it causes no false positive.
