@@ -133,3 +133,16 @@ a job. The header raised no analysis warning in any run, and
 Under B02, FlexAlloc claims no static bounds checking through a block for `cl`
 19.44.35230. The annotation stays in `src/FlexAlloc.h` as documentation of the
 contract, and `growth.c` shows that it causes no false positive.
+
+## Q14 AddressSanitizer decision
+
+ASan builds live in the qualification harness, which compiles the probes, the
+demo and `probes/asan.c` with `/fsanitize=address`; the projects stay
+unchanged. An ASan configuration in the solution would also need the Tests PCH
+built under ASan and a vstest host that has not been tried with it, while the
+harness already runs the same contracts.
+
+`FlexAlloc.h` does no manual poisoning. Every reported byte is usable under
+A03, and uncommitted or released pages already fault, so poisoning would
+mainly turn access violations into ASan reports. FlexAlloc therefore claims no
+allocator-aware ASan support (B02).
