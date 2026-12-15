@@ -6,6 +6,33 @@ Single-file header library in C written for Windows. The idea is based on the [m
 
 In the said article, the problems of malloc and free were mentioned and a better interface was proposed. There, an allocation returns its usable size together with the pointer, and a block can try to grow in place before anything is copied. Here, I implemented the idea by using `VirtualAlloc` and `VirtualFree` provided by `windows.h`.
 
+## Pros and cons
+
+FlexAlloc is a reference implementation of the article's interface on top of Windows virtual memory. It is small, tested and documented, and it is meant for studying and experimenting with that interface, not as a general-purpose allocator.
+
+### Pros
+
+- One header and three functions, with no global state and no bookkeeping per block.
+- `allocate` returns the usable capacity with the pointer, so a buffer can use the whole page it pays for.
+- Growth is predictable: `try_expand` succeeds exactly when the block's own reservation has room, never moves or shrinks the block, and leaves it unchanged when it fails.
+- Alignments above 64 KiB work without over-allocating, and `deallocate` always releases the whole reservation.
+- Memory arrives zero-filled and goes back to Windows on release, instead of staying in a heap.
+- A qualification suite checks this behaviour on x86 and x64, in Debug and Release, on every push.
+
+### Cons
+
+- In-place growth helps least where it would matter most. A block grows in place only until it fills its first 64 KiB, and after a move its reservation equals its size, so every later growth copies.
+- Small objects are expensive, because each block takes at least 64 KiB of address space and a whole committed page, and each allocation makes at least two system calls. On 32-bit Windows, fewer than 32,768 live blocks fit in the 2 GiB address space.
+- There is no reallocation function, so the caller writes the move.
+- Overruns usually go undetected, and no tool checks block bounds, as [Limitations](#limitations) explains.
+- It is limited to Windows and tested with MSVC only; see [Requirements](#requirements).
+
+### Alternatives
+
+- For small or short-lived objects, use `malloc` or `HeapAlloc`.
+- For a growable buffer of unknown size, `realloc` is simpler, and in testing it grew in place nearly as often.
+- For a large buffer whose maximum size you know, reserve that maximum with `VirtualAlloc` and commit pages as the buffer grows. It never copies, and its address never changes.
+
 ## Interface
 
 The header defines a block type and three functions. The functions are `static inline`, so any number of C or C++ source files can include the header.
@@ -63,8 +90,6 @@ int main(void) {
 Each block lives in its own reservation of address space, made in 64 KiB granules. `try_expand` commits more pages inside that reservation and fails at its end. A block that starts at one page can therefore grow to 64 KiB in place, while a block allocated at 128 KiB cannot grow. The figure follows the demo's array as it doubles from 4 KiB:
 
 ![How a FlexAlloc block grows](growth.svg)
-
-FlexAlloc therefore suits buffers of a page or more that grow, such as arrays. Every block takes at least 64 KiB of address space, so many small objects belong on the heap.
 
 ## Requirements
 
