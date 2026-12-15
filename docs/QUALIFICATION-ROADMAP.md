@@ -22,7 +22,7 @@ Preserve the header-only C API and existing names/signatures; support C and C++ 
 | D02 | Initial/resize failure and arithmetic overflow terminate or reject the operation without invalid writes, corruption or lost ownership. | Implemented (Q10) |
 | D03 | Demo capacity tracks actual usable elements, copies only initialized elements when moving and frees the previous allocation. | Implemented (Q10) |
 | B01 | All supported configurations build and test successfully; resolve compiler/linker warnings without blanket suppression. | Implemented (Q12): W4 and WX |
-| B02 | Static analysis and sanitizer claims must be experimentally established. No guarantee of boundary-overrun trapping or allocator-aware ASan without evidence; trapping needs an inaccessible neighbouring page, and a fully committed reservation has none. | /analyze qualified (Q13), with no bounds check through a block; ASan planned (Q14) |
+| B02 | Static analysis and sanitizer claims must be experimentally established. No guarantee of boundary-overrun trapping or allocator-aware ASan without evidence; trapping needs an inaccessible neighbouring page, and a fully committed reservation has none. | /analyze qualified (Q13), with no bounds check through a block; ASan in the harness without poisoning (Q14) |
 
 A03/A06/A07 are stronger than the original minimum-size API, so their baseline failures recorded behaviour differences rather than violations. Implemented means the code on master has it and the suite asserts it; [the results](QUALIFICATION-RESULTS.md) record the Windows runs. A07's granularity-rounded reservation adds no address space over the baseline, because the baseline already leaves the rest of each granule unusable. Q15 confirms this parity rather than weighing it as a cost. Q06 decided VirtualAlloc2 availability and fallback (A10), the compatibility baseline and the zero-size policy; see [the results](QUALIFICATION-RESULTS.md). Deallocation diagnostics default to a documented precondition plus a Debug assertion, since under A04 release can fail only when a caller breaks that precondition. A06 excludes decommit-on-shrink because LLVM does not allow allocations to shrink in place. No arbitrary foreign pointer tests: ownership violations are outside the contract.
 
@@ -38,7 +38,7 @@ A03/A06/A07 are stronger than the original minimum-size API, so their baseline f
 | Writing past the requested size of a malloc block is unsupported without realloc | [malloc_usable_size(3)](https://man7.org/linux/man-pages/man3/malloc_usable_size.3.html) | A03 reports usable capacity together with the pointer instead of a later query |
 | The CRT's _expand grows or contracts heap blocks in place, except sub-16 KiB LFH blocks on 64-bit | [_expand](https://learn.microsoft.com/cpp/c-runtime-library/reference/expand) | Q15 compares growth against it; Q16 positions FlexAlloc relative to it |
 | Custom allocators need manual ASan poisoning | [ASan runtime](https://learn.microsoft.com/cpp/sanitizers/asan-runtime) | No allocator-aware ASan claim without explicit poisoning (B02) |
-| ASan cannot be combined with /RTC, incremental linking, Edit-and-Continue, or precompiled headers built without ASan | [ASan known issues](https://learn.microsoft.com/cpp/sanitizers/asan-known-issues) | Dedicated ASan configuration; the Tests PCH must be built with the flag |
+| ASan cannot be combined with /RTC, incremental linking, Edit-and-Continue, or precompiled headers built without ASan | [ASan known issues](https://learn.microsoft.com/cpp/sanitizers/asan-known-issues) | The harness's ASan builds drop /RTC and link without incremental linking; the projects and the Tests PCH stay out of ASan (Q14) |
 
 ## 2. Baseline evidence matrix
 
@@ -89,7 +89,7 @@ Each gate after Q03 is one PR that solves one problem.
 | Q11 | Demo command framing and EOF (D1, D2, D5, N3); removes `sscanf` and its C4996 | Q02 | [Complete](QUALIFICATION-RESULTS.md) in `e70c9f7` |
 | Q12 | Correct linker options (N4); enable W4, then WX once warning-free (B1) | Q05, Q11 | [Complete](QUALIFICATION-RESULTS.md): linker flags and W4 in `733bb53`, WX in `0a9dbbf` |
 | Q13 | Qualify /analyze with SAL probes: expected C6386 on `memset(b.ptr, 0, b.size + 1)`, none after try_expand (B02) | Q09, Q12 | [Complete](QUALIFICATION-RESULTS.md): C6386 expectation refuted; header clean, no bounds-check claim |
-| Q14 | Dedicated ASan configuration without /RTC, incremental linking or /ZI, with PCH built under ASan; decide manual poisoning (B02) | Q09, Q12 | Planned |
+| Q14 | Dedicated ASan configuration without /RTC, incremental linking or /ZI, with PCH built under ASan; decide manual poisoning (B02) | Q09, Q12 | [Decided](QUALIFICATION-RESULTS.md): ASan builds in the harness only, no manual poisoning; implemented in "Run the probes and the demo under AddressSanitizer"; record its Windows run |
 | Q15 | Measure on x86/x64: reservation footprint parity (expected identical), try_expand success rate, frequency of adjacent reservations as overrun exposure, growth compared with `_expand` and `HeapReAlloc` | Q09 | Planned |
 | Q16 | Document API, scope (blocks of a page or more), compatibility baseline, no-realloc rationale, position relative to `_expand` and overrun non-guarantee in README; full CI passes | Q13, Q14, Q15 | Planned |
 
