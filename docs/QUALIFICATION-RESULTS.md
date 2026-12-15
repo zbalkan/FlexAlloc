@@ -146,3 +146,18 @@ harness already runs the same contracts.
 A03, and uncommitted or released pages already fault, so poisoning would
 mainly turn access violations into ASan reports. FlexAlloc therefore claims no
 allocator-aware ASan support (B02).
+
+## Q14 on Windows
+
+At `ad5b38b` the qualification run passed all 66 cases in all four jobs with
+every prediction held, using `cl` 19.44.35230, and the native tests passed 3
+of 3 in each configuration. `asan_setup_heap` reported `heap-buffer-overflow`
+in every job, so ASan was active in each build. All 19 allocator probes ended
+as they do without ASan, and all 12 demo cases passed, with no ASan report in
+either.
+
+A write one byte past `block.size` and a write after `deallocate` both ended
+in an ASan `access-violation` report, as predicted. Both reports come from the
+page fault: the first address was one page past the block's base, in its
+reserved remainder, and the second was the released base. FlexAlloc runs under
+ASan without false positives and claims no allocator-aware checking (B02).
