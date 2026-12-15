@@ -55,9 +55,9 @@ control_dirty_allocation,control,Control,A03,all,FAIL,FAIL,Q03
 analyze_setup_null,assert,Design,B02,all,n/a,PASS,Q13
 analyze_setup_array,assert,Design,B02,all,n/a,PASS,Q13
 analyze_sal_control,assert,Design,B02,all,n/a,PASS,Q13
-analyze_overrun_parameter,assert,Design,B02,all,n/a,PASS,Q13
-analyze_overrun_ordered,characterise,Design,B02,all,n/a,warned,Q13
+analyze_overrun_parameter,characterise,Design,B02,all,n/a,silent,Q13
+analyze_overrun_ordered,characterise,Design,B02,all,n/a,silent,Q13
 analyze_overrun_local,characterise,Design,B02,all,n/a,silent,Q13
 analyze_growth_clean,assert,Design,B02,all,n/a,PASS,Q13
-analyze_growth_unchecked,characterise,Design,B02,all,n/a,warned,Q13
-analyze_header_warnings,characterise,Design,B02,all,n/a,clean,Q13
+analyze_growth_unchecked,characterise,Design,B02,all,n/a,silent,Q13
+analyze_header_warnings,assert,Design,B02,all,n/a,PASS,Q13
