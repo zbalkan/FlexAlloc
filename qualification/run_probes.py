@@ -229,6 +229,7 @@ class Toolchain:
         self.configuration = configuration
         self.target = target
         self.work_dir = work_dir
+        self.compiler = "cl, version unknown"
 
     def compiler_flags(self) -> list[str]:
         flags = ["/nologo", "/W3", "/D_CONSOLE"]
@@ -241,14 +242,19 @@ class Toolchain:
         return flags
 
     def check_target(self) -> None:
-        """Fail early if cl.exe is missing or builds for another architecture."""
+        """Fail early if cl.exe is missing or builds for another architecture; note its version."""
         if shutil.which("cl") is None:
             raise InfraError("cl.exe is not on PATH; run from a Visual Studio developer shell")
         banner = subprocess.run(["cl"], capture_output=True, text=True, errors="replace")
         text = banner.stdout + banner.stderr
+        # cl prints its usage line to stdout and its banner to stderr, so find the banner
+        # rather than taking the first line. Analysis findings hold only for this version.
+        version = re.search(r"Version (\S+) for (\S+)", text)
         if f"for {self.target}" not in text:
-            first_line = text.strip().splitlines()[0] if text.strip() else "no banner"
-            raise InfraError(f"cl.exe does not target {self.target}: {first_line}")
+            found = version.group(0) if version else "no compiler banner"
+            raise InfraError(f"cl.exe does not target {self.target}: {found}")
+        if version:
+            self.compiler = f"cl {version.group(1)} for {version.group(2)}"
 
     def compile(
         self,
@@ -812,7 +818,8 @@ def write_reports(output: Path, metadata: dict[str, str], results: list[Result])
     lines = [
         f"# Qualification results: {metadata['configuration']} / {metadata['platform']}",
         "",
-        f"Host: {metadata['host']}. Failures are listed as failures; 'Prediction' shows whether "
+        f"Host: {metadata['host']}. Compiler: {metadata['compiler']}. "
+        "Failures are listed as failures; 'Prediction' shows whether "
         "the recorded prediction for the current code held. 'Baseline' is the original prediction.",
         "",
         "| Case | Kind | Review | Spec | Baseline | Predicted | Observed | Prediction | Blocking | Detail |",
@@ -863,6 +870,7 @@ def main(argv: list[str] | None = None) -> int:
         "configuration": args.configuration,
         "platform": args.platform,
         "host": platform.platform(),
+        "compiler": toolchain.compiler,
         "python": platform.python_version(),
     }
     write_reports(output, metadata, results)

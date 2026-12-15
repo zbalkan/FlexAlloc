@@ -54,4 +54,4 @@ python qualification/run_probes.py --configuration Debug --platform x64
 python qualification/run_probes.py --configuration Release --platform x86 --case release_align_1mib
 ```
 
-Reports go to `qualification/out/<configuration>-<platform>/`: `summary.md`, `results.json`, and per-case and per-build logs under `logs/`.
+Reports go to `qualification/out/<configuration>-<platform>/`: `summary.md`, `results.json`, and per-case and per-build logs under `logs/`. Both reports name the host and the `cl` version, because the `/analyze` findings hold only for the compiler that produced them.
