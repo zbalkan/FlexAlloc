@@ -11,7 +11,8 @@
 #include <assert.h>
 #include <string.h>
 
-/* The SAL annotations are empty outside /analyze; there they tie ptr to size. */
+/* The SAL annotation records that ptr spans size bytes. It is empty outside /analyze,
+   and qualification found that /analyze does not enforce it through a memory_block. */
 typedef struct {
     _Field_size_bytes_(size) void* ptr;
     size_t size;
