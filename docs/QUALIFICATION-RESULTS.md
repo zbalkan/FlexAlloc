@@ -189,3 +189,17 @@ overrun past such a block writes into its neighbour instead of faulting. B02's
 warning therefore describes the usual case: an overrun faults only while
 reserved, uncommitted pages follow the block, as Q14 showed, and FlexAlloc
 makes no trapping guarantee.
+
+## Q16 README
+
+At `65f92ea` the README documents the API, growth within a block's own
+reservation, the requirements and the limits that Q13-Q15 established,
+including the A09 caller preconditions. The qualification run there passed all
+71 cases in all four jobs with every prediction held, and the native tests
+passed 3 of 3 in each configuration, so full CI passes and every gate from Q00
+to Q16 is complete.
+
+The `_expand` row of the roadmap's established inputs is corrected here.
+Microsoft's 16 KiB note concerns shrinking on 64-bit, where `_expand` may
+leave a Low Fragmentation Heap block unchanged; it places no limit on growth,
+and the README does not repeat the old wording.
