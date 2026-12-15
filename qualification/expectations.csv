@@ -61,3 +61,8 @@ analyze_overrun_local,characterise,Design,B02,all,n/a,silent,Q13
 analyze_growth_clean,assert,Design,B02,all,n/a,PASS,Q13
 analyze_growth_unchecked,characterise,Design,B02,all,n/a,silent,Q13
 analyze_header_warnings,assert,Design,B02,all,n/a,PASS,Q13
+asan_setup_heap,assert,Design,B02,all,n/a,PASS,Q14
+asan_allocator_probes,assert,Design,B02,all,n/a,PASS,Q14
+asan_demo_cases,assert,Design,B02,all,n/a,PASS,Q14
+asan_overrun_reserved,characterise,Design,B02,all,n/a,access-violation,Q14
+asan_use_after_release,characterise,Design,B02,all,n/a,access-violation,Q14
