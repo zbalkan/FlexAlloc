@@ -231,7 +231,7 @@ class Toolchain:
         self.work_dir = work_dir
         self.compiler = "cl, version unknown"
 
-    def compiler_flags(self) -> list[str]:
+    def compiler_flags(self, *, sanitize: bool = False) -> list[str]:
         flags = ["/nologo", "/W3", "/D_CONSOLE"]
         if self.target == "x86":
             flags.append("/DWIN32")
@@ -239,6 +239,9 @@ class Toolchain:
             flags += ["/Od", "/MDd", "/RTC1", "/Z7", "/D_DEBUG"]
         else:
             flags += ["/O2", "/MD", "/DNDEBUG"]
+        if sanitize:
+            # ASan cannot be combined with /RTC; compile() also turns incremental linking off.
+            flags = [flag for flag in flags if not flag.startswith("/RTC")] + ["/fsanitize=address"]
         return flags
 
     def check_target(self) -> None:
@@ -263,19 +266,22 @@ class Toolchain:
         *,
         include_dirs: tuple[Path, ...] = (),
         defines: tuple[str, ...] = (),
+        sanitize: bool = False,
     ) -> BuildResult:
         out_dir = self.work_dir / "build" / name
         out_dir.mkdir(parents=True, exist_ok=True)
         exe = out_dir / f"{name}.exe"
         argv = [
             "cl",
-            *self.compiler_flags(),
+            *self.compiler_flags(sanitize=sanitize),
             *(f"/I{path}" for path in include_dirs),
             *(f"/D{define}" for define in defines),
             f"/Fe{exe}",
             f"/Fo{out_dir}{os.sep}",
             *(str(source) for source in sources),
         ]
+        if sanitize:
+            argv += ["/link", "/INCREMENTAL:NO"]
         return self._record(name, argv, exe, cwd=out_dir)
 
     def analyze(self, name: str, source: Path, *, include_dirs: tuple[Path, ...] = ()) -> BuildResult:
@@ -699,6 +705,109 @@ def analyze_header_warnings(context: Context, expectation: Expectation) -> Obser
     for name, _mode in ANALYSIS_CASES.values():
         found |= set(analysis_warnings(analyze_probe(context, name).log, "FlexAlloc.h"))
     return Observation(FAIL if found else PASS, detail=", ".join(sorted(found)))
+
+
+# AddressSanitizer (Q14). The harness builds its own executables with /fsanitize=address;
+# the projects stay unchanged. FlexAlloc.h does no manual poisoning, so ASan knows nothing
+# about a block's bounds. The setup control shows that ASan is active in these builds.
+ASAN_ERROR_PATTERN = re.compile(r"ERROR: AddressSanitizer: ([A-Za-z-]+)")
+STATUS_DLL_NOT_FOUND = 0xC0000135
+
+# Each asan.c case and the report an asserting row requires; None records the report.
+ASAN_CASES = {
+    "asan_setup_heap": ("setup-heap", "heap-buffer-overflow"),
+    "asan_overrun_reserved": ("overrun-reserved", None),
+    "asan_use_after_release": ("use-after-release", None),
+}
+
+
+def build_asan(context: Context, name: str, sources: list[Path], include_dirs: tuple[Path, ...] = ()) -> BuildResult:
+    build = context.build_once(
+        name, lambda: context.toolchain.compile(name, sources, include_dirs=include_dirs, sanitize=True)
+    )
+    if not build.ok:
+        raise InfraError(f"{name} build failed; see {build.log_path.name}")
+    return build
+
+
+def run_asan(argv: list[str], *, stdin: bytes = b"", timeout: float) -> ProcessResult:
+    result = run_process(argv, stdin=stdin, timeout=timeout)
+    if result.returncode is not None and result.returncode & 0xFFFFFFFF == STATUS_DLL_NOT_FOUND:
+        raise InfraError("the ASan runtime DLL was not found; it ships beside cl.exe")
+    return result
+
+
+def asan_report(result: ProcessResult) -> str | None:
+    match = ASAN_ERROR_PATTERN.search(result.text)
+    return match.group(1) if match else None
+
+
+def probe_signature(result: ProcessResult) -> str:
+    """A probe run's outcome class and OBSERVED line, which ASan must leave unchanged."""
+    if result.timed_out:
+        return TIMEOUT
+    outcome = PROBE_EXIT_OUTCOMES.get(result.returncode, FAULT)
+    observed = next((line for line in result.text.splitlines() if line.startswith("OBSERVED ")), "")
+    return f"{outcome} {observed}".strip()
+
+
+@register("asan_allocator_probes")
+def asan_allocator_probes(context: Context, expectation: Expectation) -> Observation:
+    """Q14/B02: under ASan every allocator probe ends as it does without it, with no report."""
+    plain = build_probe(context)
+    if not plain.ok:
+        raise InfraError(f"probe build failed; see {plain.log_path.name}")
+    asan = build_asan(context, "probe-asan", [PROBES_DIR / "probe_main.c"], (HEADER_DIR,))
+    changed: list[str] = []
+    logs: list[str] = []
+    for case in PROBE_CASES:
+        with_asan = run_asan([str(asan.exe), case], timeout=context.timeout)
+        without = run_process([str(plain.exe), case], timeout=context.timeout)
+        logs.append(process_log(with_asan))
+        report = asan_report(with_asan)
+        if report:
+            changed.append(f"{case}: {report}")
+        elif probe_signature(with_asan) != probe_signature(without):
+            changed.append(f"{case}: {probe_signature(without)} became {probe_signature(with_asan)}")
+    context.write_case_log(expectation.case_id, "\n\n".join(logs))
+    return Observation(FAIL if changed else PASS, detail="; ".join(changed) or f"{len(PROBE_CASES)} probes unchanged")
+
+
+@register("asan_demo_cases")
+def asan_demo_cases(context: Context, expectation: Expectation) -> Observation:
+    """Q14/B02: the demo built with ASan passes every demo case with no report."""
+    build = build_asan(context, "demo-asan", [DEMO_DIR / "main.c"])
+    failed: list[str] = []
+    logs: list[str] = []
+    for case_id, demo_case in DEMO_CASES.items():
+        result = run_asan([str(build.exe)], stdin=demo_case.stdin, timeout=demo_case.timeout or context.timeout)
+        logs.append(f"[{case_id}]\n{process_log(result, stdin=demo_case.stdin)}")
+        report = asan_report(result)
+        if report:
+            failed.append(f"{case_id}: {report}")
+        elif result.timed_out or is_abnormal_exit(result.returncode):
+            failed.append(f"{case_id}: {describe_exit(result)}")
+        elif reason := demo_case.check(result.text, result.returncode):
+            failed.append(f"{case_id}: {reason}")
+    context.write_case_log(expectation.case_id, "\n\n".join(logs))
+    return Observation(FAIL if failed else PASS, detail="; ".join(failed) or f"{len(DEMO_CASES)} demo cases passed")
+
+
+@register(*ASAN_CASES)
+def asan_case(context: Context, expectation: Expectation) -> Observation:
+    """Q14/B02: what ASan reports for one asan.c case: a report name, fault or silent."""
+    name, required = ASAN_CASES[expectation.case_id]
+    build = build_asan(context, "asan", [PROBES_DIR / "asan.c"], (HEADER_DIR,))
+    result = run_asan([str(build.exe), name], timeout=context.timeout)
+    context.write_case_log(expectation.case_id, process_log(result))
+    if result.timed_out:
+        return Observation(TIMEOUT, detail=describe_exit(result))
+    if result.returncode == 12:
+        raise InfraError(f"asan.c could not set up {name}")
+    observed = asan_report(result) or ("fault" if is_abnormal_exit(result.returncode) else "silent")
+    if required:
+        return Observation(PASS if observed == required else FAIL, detail=f"{observed}; {describe_exit(result)}")
+    return Observation(PASS, observed, detail=describe_exit(result))
 
 
 MSBUILD_NAMESPACE = {"msb": "http://schemas.microsoft.com/developer/msbuild/2003"}
